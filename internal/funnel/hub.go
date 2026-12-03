@@ -95,6 +95,9 @@ func (h hubAccess) file(auth *core.Auth) gin.H {
 	if plan == "" {
 		plan = str(auth.Metadata["plan_type"])
 	}
+	if plan == "" {
+		plan = str(auth.Metadata["organization_type"])
+	}
 	id := h.index(auth)
 	if h.key == nil {
 		return gin.H{"id": id, "auth_index": id, "provider": auth.Provider, "email": str(auth.Metadata["email"]), "disabled": auth.Disabled, "id_token": gin.H{"chatgpt_account_id": str(auth.Metadata["account_id"]), "plan_type": plan}}

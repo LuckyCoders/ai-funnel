@@ -230,6 +230,9 @@ func (a *App) HandleUsage(_ context.Context, r sdkusage.Record) {
 			entry.AccountName = auth.Label
 		}
 		entry.Plan = str(auth.Metadata["plan_type"])
+		if entry.Plan == "" {
+			entry.Plan = str(auth.Metadata["organization_type"])
+		}
 	}
 	_ = a.store.change(func(d *diskState) error {
 		entry.KeyName = d.Keys[keyID].Name
