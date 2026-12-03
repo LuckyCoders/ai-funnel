@@ -69,6 +69,12 @@ func TestRefreshKeepsCredentialsEncrypted(t *testing.T) {
 		if err != nil || d.IsDir() {
 			return err
 		}
+		rel, _ := filepath.Rel(dir, path)
+		switch filepath.ToSlash(rel) {
+		case "master.key", "state.enc", "oauth-sessions/runtime.yaml":
+		default:
+			t.Errorf("unexpected SDK file written at %s", rel)
+		}
 		if d.Name() == "kv.db" {
 			t.Errorf("SDK kv store written at %s", path)
 		}

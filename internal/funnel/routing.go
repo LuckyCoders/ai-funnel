@@ -112,7 +112,10 @@ func accountPlan(snap Snapshot, auth *core.Auth) string {
 	if tier := str(auth.Metadata["rate_limit_tier"]); tier != "" {
 		return tier
 	}
-	return str(auth.Metadata["plan_type"])
+	if plan := str(auth.Metadata["plan_type"]); plan != "" {
+		return plan
+	}
+	return str(auth.Metadata["organization_type"])
 }
 
 // Labels end in the window length; any preceding text names a model or

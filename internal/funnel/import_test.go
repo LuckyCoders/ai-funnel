@@ -14,6 +14,7 @@ func TestCredentialFormats(t *testing.T) {
 		{Provider: "codex", Token: access},
 		{Provider: "codex", Auth: json.RawMessage(`{"access_token":"fixture-flat-access-token","refresh_token":"fixture-flat-refresh-token","type":"codex","account_id":"flat-account"}`)},
 		{Provider: "claude", Auth: json.RawMessage(`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-fixture-file-token","refreshToken":"fixture-file-refresh-token","expiresAt":2000000000000,"subscriptionType":"max","rateLimitTier":"default_claude_max_20x"}}`)},
+		{Provider: "claude", Auth: json.RawMessage(`{"access_token":"sk-ant-oat01-fixture-flat-token","refresh_token":"fixture-file-refresh-token","type":"claude","expired":"2099-01-01T00:00:00Z","organization_type":"claude_max","rate_limit_tier":"default_claude_max_20x"}`)},
 	} {
 		auth, e := parseAccountImport(input)
 		if e != nil || auth == nil || str(auth.Metadata["access_token"]) == "" {
@@ -27,6 +28,9 @@ func TestCredentialFormats(t *testing.T) {
 		}
 		if input.Provider == "claude" && str(auth.Metadata["rate_limit_tier"]) != "default_claude_max_20x" {
 			t.Fatal("Claude Max multiplier was lost on import")
+		}
+		if input.Provider == "claude" && str(auth.Metadata["plan_type"]) == "" && str(auth.Metadata["organization_type"]) != "claude_max" {
+			t.Fatal("Claude organization type was lost on flat import")
 		}
 	}
 	for _, raw := range []string{`null`, `[]`, `{"tokens":{}}`, `{"OPENAI_API_KEY":"fixture-paid-key"}`} {

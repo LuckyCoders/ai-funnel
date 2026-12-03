@@ -85,7 +85,7 @@ func parseAccountImport(b accountImport) (*core.Auth, error) {
 	}
 	// Never import routing overrides, arbitrary headers, paths, or runtime state.
 	metadata := map[string]any{"type": b.Provider}
-	for _, k := range []string{"access_token", "refresh_token", "id_token", "account_id", "email", "plan_type", "rate_limit_tier", "expired", "last_refresh", "account_uuid", "organization_uuid", "organization_name"} {
+	for _, k := range []string{"access_token", "refresh_token", "id_token", "account_id", "email", "plan_type", "organization_type", "rate_limit_tier", "expired", "last_refresh", "account_uuid", "organization_uuid", "organization_name"} {
 		if v := strings.TrimSpace(str(source[k])); v != "" {
 			metadata[k] = v
 		}

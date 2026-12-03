@@ -230,11 +230,17 @@ func TestEmbeddedService(t *testing.T) {
 				}
 			}
 		}
-		for _, p := range []string{"/v8/management/credentials", "/v1/models", "/v0/management/config", "/v1/tunnel"} {
+		for _, p := range []string{"/v8/management/credentials", "/v8/management/server/server-id", "/v1/models", "/v0/management/config", "/v1/tunnel"} {
 			status, _ := request("GET", p, admin, "")
 			if status != 404 {
 				t.Fatalf("raw route %s status %d", p, status)
 			}
+		}
+		if status, _ := request("POST", "/v1/decisions", admin, `{}`); status != 404 {
+			t.Fatalf("raw route /v1/decisions status %d", status)
+		}
+		if status, _ := request("DELETE", "/v8/management/routing/session-affinity?session_id=test", admin, ""); status != 404 {
+			t.Fatalf("raw route /v8/management/routing/session-affinity status %d", status)
 		}
 		// SDK routes outside the blocked prefixes must not reach their handlers.
 		if status, _ := request("POST", "/muse-code/search", admin, `{}`); status != 405 {

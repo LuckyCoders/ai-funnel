@@ -127,6 +127,9 @@ func (a *App) publicConnection(conn Connection) gin.H {
 			plan = str(auth.Metadata["plan_type"])
 		}
 		if plan == "" {
+			plan = str(auth.Metadata["organization_type"])
+		}
+		if plan == "" {
 			plan = "Subscription"
 		}
 		tier := snap.PlanTier
