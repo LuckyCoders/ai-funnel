@@ -988,7 +988,7 @@ export function ConnectionDetails({
       <Tabs defaultValue="accounts">
         <TabsList className="w-full">
           <TabsTrigger value="accounts">
-            {custom ? "API keys" : "Accounts"}
+            {custom ? "Upstream keys" : "Accounts"}
           </TabsTrigger>
           <TabsTrigger value="setup">Setup</TabsTrigger>
         </TabsList>

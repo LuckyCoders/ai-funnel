@@ -38,6 +38,6 @@ Upstream, large Codex HTTP requests are sent with zstd and large Claude Messages
 
 ## Request policy
 
-Before dispatch, the service checks the key's providers, accounts, models, expiry, pause state and daily cap. The SDK selector limits every retry to the permitted provider and accounts, so a key can never borrow credentials from another provider or a larger account pool. A custom provider rotates through its active API keys, or only those the client key allows, and rejects models outside its list and request modes it has turned off before calling the upstream. Daily caps reserve requests atomically.
+Before dispatch, the service checks the key's providers, accounts, models, expiry, pause state and daily cap. The SDK selector limits every retry to the permitted provider and accounts, so a key can never borrow credentials from another provider or a larger account pool. A custom provider rotates through its active upstream keys, or only those the client key allows, and rejects models outside its list and request modes it has turned off before calling the upstream. Daily caps reserve requests atomically.
 
 Raw CLIProxyAPI inference and management endpoints are blocked. SDK management calls run inside the process. The only management routes exposed are the scoped [T3 Code usage hub](accounts-and-keys.md#t3-code-usage-hub) endpoints.

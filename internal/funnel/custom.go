@@ -19,7 +19,7 @@ import (
 )
 
 // A custom connection forwards OpenAI-compatible requests to its own base URL
-// with one of its own API keys. It bypasses the SDK: nothing is translated or
+// with one of its upstream keys. It bypasses the SDK: nothing is translated or
 // retried, and there are no quotas to read.
 
 const (
@@ -27,7 +27,7 @@ const (
 	customWireChat      = "chat_completions"
 )
 
-// Redirects are not followed, so an upstream cannot send the API key elsewhere.
+// Redirects are not followed, so an upstream cannot send its key elsewhere.
 var customHTTP = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 var customIdentifier = regexp.MustCompile(`^([A-Za-z_-][A-Za-z0-9_-]{0,63})?$`)
@@ -132,7 +132,7 @@ func newCustomAccount(name, apiKey string) (CustomAccount, error) {
 		return CustomAccount{}, fmt.Errorf("Supply an account name of 80 characters or fewer.")
 	}
 	if apiKey == "" || len(apiKey) > 4096 || strings.ContainsAny(apiKey, "\r\n") {
-		return CustomAccount{}, fmt.Errorf("Supply the upstream API key.")
+		return CustomAccount{}, fmt.Errorf("Supply the upstream key.")
 	}
 	return CustomAccount{ID: "custom-account-" + token()[:16], Name: name, APIKey: apiKey, Enabled: true, CreatedAt: now()}, nil
 }
@@ -203,7 +203,7 @@ func publicCustomConnection(conn Connection) gin.H {
 		if !account.Enabled {
 			status = "paused"
 		}
-		accounts[i] = Account{ID: account.ID, Name: account.Name, Plan: "API key", Status: status, Quotas: []Quota{}}
+		accounts[i] = Account{ID: account.ID, Name: account.Name, Plan: "Upstream key", Status: status, Quotas: []Quota{}}
 	}
 	return gin.H{"id": conn.ID, "provider": conn.Provider, "name": conn.Name, "enabled": conn.Enabled, "createdAt": conn.CreatedAt, "accounts": accounts, "archivedAccounts": []Account{}, "models": conn.Models, "syncedAt": nil, "error": nil, "hasApiKey": true, "hasManagementAccess": true,
 		"baseUrl": conn.BaseURL, "wireApi": conn.WireAPI, "supportsStreaming": conn.SupportsStreaming, "supportsNonStreaming": conn.SupportsNonStreaming,
@@ -212,7 +212,7 @@ func publicCustomConnection(conn Connection) gin.H {
 
 func (a *App) createCustomConnection(c *gin.Context, settings customSettings, apiKey string) {
 	conn := Connection{ID: "custom-" + token()[:16], Provider: "custom", Enabled: true, CreatedAt: now(), SupportsStreaming: true, SupportsNonStreaming: true}
-	account, err := newCustomAccount("Primary API key", apiKey)
+	account, err := newCustomAccount("Primary upstream key", apiKey)
 	if err == nil {
 		err = settings.apply(&conn)
 	}
@@ -223,7 +223,7 @@ func (a *App) createCustomConnection(c *gin.Context, settings customSettings, ap
 	conn.CustomAccounts = []CustomAccount{account}
 	if len(conn.Models) == 0 {
 		if conn.Models, err = customModels(c.Request.Context(), conn); err != nil {
-			fail(c, 502, "Could not read the upstream model list. Check the base URL and API key, or enter the models under Advanced settings.")
+			fail(c, 502, "Could not read the upstream model list. Check the base URL and upstream key, or enter the models under Advanced settings.")
 			return
 		}
 	}
@@ -332,7 +332,7 @@ func (a *App) customRoute(c *gin.Context, conn Connection, parts []string, m str
 				if m == "PATCH" {
 					conn.CustomAccounts[i].Enabled = *b.Enabled
 				} else if len(conn.CustomAccounts) == 1 {
-					return fmt.Errorf("Keep at least one API key on this connection.")
+					return fmt.Errorf("Keep at least one upstream key on this connection.")
 				} else {
 					conn.CustomAccounts = slices.Delete(conn.CustomAccounts, i, i+1)
 				}
@@ -410,7 +410,7 @@ func readCustomUsage(body []byte, stream bool) (model, tier string, tokens *Toke
 func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID, model, path string, body []byte) {
 	account := conn.CustomAccounts[0]
 	started := time.Now()
-	entry := RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID, AccountID: account.ID, AccountName: account.Name, Plan: "API key", Model: model, Provider: conn.Provider, Transport: "HTTP"}
+	entry := RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID, AccountID: account.ID, AccountName: account.Name, Plan: "Upstream key", Model: model, Provider: conn.Provider, Transport: "HTTP"}
 	defer func() {
 		entry.Status, entry.DurationMs = c.Writer.Status(), time.Since(started).Milliseconds()
 		a.logRequest(entry)

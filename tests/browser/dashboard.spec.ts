@@ -1690,7 +1690,7 @@ test("a custom provider can be added, edited and removed", async ({ page }) => {
   await custom.getByRole("button", { name: "Add custom provider" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Base URL").fill("http://127.0.0.1:9/v1");
-  await dialog.getByLabel("API key").fill("sk-upstream-test");
+  await dialog.getByLabel("Upstream key").fill("sk-upstream-test");
   // Listing the models skips reading them from the unreachable upstream.
   await dialog.getByText("Advanced settings").click();
   await dialog.getByLabel("Models").fill("model-a\nmodel-b");

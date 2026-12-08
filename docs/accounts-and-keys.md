@@ -14,11 +14,11 @@ Gemini, Vertex AI, Grok and the other CLIProxyAPI providers appear under **Unsup
 
 ### Adding a custom provider
 
-**Connections → Add custom provider** connects an OpenAI-compatible service. Enter its base URL and an API key. The model list is read from the service's `/models` endpoint; if it has none, list the models under **Advanced settings**. The refresh button on the card reads the list again.
+**Connections → Add custom provider** connects an OpenAI-compatible service. Enter its base URL and an upstream key, the credential that service issued you. The model list is read from the service's `/models` endpoint; if it has none, list the models under **Advanced settings**. The refresh button on the card reads the list again.
 
 **Advanced settings** also choose the API the connection serves (Responses or Chat Completions), turn off streaming or non-streaming requests the service rejects, and set the values used in the generated client configs.
 
-**Manage → API keys** adds, pauses and removes upstream keys. A connection always keeps at least one. Requests rotate through the active keys, and a client key can be limited to some of them. Upstream keys are stored only in the encrypted state and are never shown again. Custom providers have no quotas, sign-in or routing settings.
+**Manage → Upstream keys** adds, pauses and removes them. A connection always keeps at least one. Requests rotate through the active keys, and a client key can be limited to some of them. Upstream keys are stored only in the encrypted state and are never shown again. Custom providers have no quotas, sign-in or routing settings.
 
 Estimated cost uses OpenAI's published price when the model ID is a GPT model, including `openai/`-prefixed IDs. The service may charge something else. Other models are recorded as unpriced.
 

@@ -9,7 +9,7 @@ It runs as one Go service. The backend embeds [CLIProxyAPI v8.1.12](https://gith
 ## Features
 
 - **Codex and Claude accounts.** Sign in with OAuth, paste an auth or setup token, or import `~/.codex/auth.json` or Claude Code's `.credentials.json`. Other CLIProxyAPI providers are listed as unsupported.
-- **Custom providers.** Forward to any OpenAI-compatible Responses or Chat Completions service with its own API keys. Keys stay in the encrypted store, requests rotate through them, and client keys scope access the same way as for Codex and Claude.
+- **Custom providers.** Forward to any OpenAI-compatible Responses or Chat Completions service using the keys it issued you. These upstream keys stay in the encrypted store, requests rotate through them, and client keys scope access the same way as for Codex and Claude.
 - **Quota tracking.** Each account shows its 5-hour, weekly and model-specific windows with reset times, refreshed every two minutes. Banked Codex and Claude resets can be redeemed manually or automatically before they expire.
 - **Eight routing strategies** per provider, with sticky sessions and a preference for accounts whose window resets soonest. The default is capacity weighted. See [routing](docs/routing.md).
 - **Scoped API keys.** Limit a key to providers, accounts and models, set a daily request cap or expiry, and edit any of it later without changing the key value. Codex keys can be restricted to subscription allowance only. Archived keys keep their history and can be restored.
@@ -64,7 +64,7 @@ The service reads `.env` on startup and logs where the dashboard key is stored, 
 1. Open the dashboard and enter the dashboard key.
 2. Go to **Connections** and choose **Add account** on the Codex or Claude card.
 3. Pick an account source: **OAuth** opens the provider sign-in, **Auth token** takes a pasted token, **JSON file** imports a credential file. If OAuth ends on an unreachable localhost page, paste that full callback URL into the dialog.
-4. For an OpenAI-compatible service, choose **Add custom provider** and enter its base URL and API key. The model list is read from the service.
+4. For an OpenAI-compatible service, choose **Add custom provider** and enter its base URL and the key it issued you. The model list is read from the service.
 5. Go to **API keys**, choose **Add key**, select the connections and models it may use, and copy the key. Key values are shown once.
 
 Repeat step 2 for every account you want in the pool. Imports apply immediately without a restart. [Accounts and keys](docs/accounts-and-keys.md) covers each source and every key option.
@@ -104,7 +104,7 @@ A custom connection's **Manage → Setup** tab shows its base URL, such as:
 https://funnel.example.com/providers/custom/custom-.../v1
 ```
 
-Point any OpenAI-compatible client at that URL with a client key. The service swaps in one of the connection's upstream API keys and forwards the request unchanged to the upstream's `/responses` or `/chat/completions` endpoint, whichever API the connection is set to.
+Point any OpenAI-compatible client at that URL with a client key. The service swaps in one of the connection's upstream keys and forwards the request unchanged to the upstream's `/responses` or `/chat/completions` endpoint, whichever API the connection is set to.
 
 The same tab generates a Codex `config.toml` for Responses connections and an OpenCode `opencode.json` for both:
 

@@ -1,4 +1,5 @@
-// Custom connections: OpenAI-compatible upstreams that hold their own API keys.
+// Custom connections: OpenAI-compatible upstreams called with upstream keys,
+// the credentials each service issued. "API key" always means a client key.
 import { useState, type ComponentProps, type FormEvent } from "react";
 import { HugeiconsIcon as Icon } from "@hugeicons/react";
 import {
@@ -143,7 +144,7 @@ export function CustomConnections({
           Custom
           <span className="font-normal">
             {" "}
-            · OpenAI-compatible services with their own API keys
+            · OpenAI-compatible services, called with your upstream keys
           </span>
         </h2>
         <Button variant="outline" size="sm" onClick={() => setForm(true)}>
@@ -187,7 +188,9 @@ export function CustomConnections({
                   <span>
                     <strong className="font-medium">{c.accounts.length}</strong>{" "}
                     <span className="text-muted-foreground">
-                      {c.accounts.length === 1 ? "API key" : "API keys"}
+                      {c.accounts.length === 1
+                        ? "upstream key"
+                        : "upstream keys"}
                     </span>
                   </span>
                   <span>
@@ -331,7 +334,7 @@ function CustomConnectionForm({
   return (
     <Dialog
       title={c ? `Edit ${c.name}` : "Add custom provider"}
-      description="Requests are forwarded unchanged to an OpenAI-compatible service, using its own API key."
+      description="Requests are forwarded unchanged to an OpenAI-compatible service, using a key that service issued you."
       onClose={onClose}
     >
       <form onSubmit={submit} className="flex flex-col gap-6">
@@ -350,7 +353,7 @@ function CustomConnectionForm({
           {!c &&
             input(
               "apiKey",
-              "API key",
+              "Upstream key",
               { type: "password", required: true, autoComplete: "off" },
               "Kept in the encrypted store and never shown again. Add more keys later under Manage.",
             )}
@@ -495,7 +498,7 @@ function CustomConnectionForm({
   );
 }
 
-// The API keys tab of a custom connection's Manage dialog.
+// The Upstream keys tab of a custom connection's Manage dialog.
 export function CustomAccountsPanel({
   connection: c,
   onSaved,
@@ -521,7 +524,7 @@ export function CustomAccountsPanel({
     `/connections/${c.id}/accounts/${encodeURIComponent(id)}`;
   return (
     <div className="flex flex-col gap-5 pt-2">
-      <div className="flex flex-col" aria-label="Manage API keys">
+      <div className="flex flex-col" aria-label="Manage upstream keys">
         {c.accounts.map((account) => (
           <div
             key={account.id}
@@ -596,7 +599,7 @@ export function CustomAccountsPanel({
             />
           </Field>
           <Field>
-            <FieldLabel htmlFor="custom-account-key">API key</FieldLabel>
+            <FieldLabel htmlFor="custom-account-key">Upstream key</FieldLabel>
             <Input
               id="custom-account-key"
               name="apiKey"
@@ -618,7 +621,7 @@ export function CustomAccountsPanel({
           disabled={busy}
         >
           {busy && <Spinner data-icon="inline-start" />}
-          Add API key
+          Add upstream key
         </Button>
       </form>
       {error && <ErrorMessage>{error}</ErrorMessage>}
