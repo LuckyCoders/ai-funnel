@@ -46,8 +46,12 @@ type Key struct {
 	HasHubKey     bool       `json:"hasHubKey,omitempty"`
 }
 type Connection struct {
-	ID        string    `json:"id"`
-	Provider  string    `json:"provider"`
+	ID       string `json:"id"`
+	Provider string `json:"provider"`
+	// Kind and APIKey were used by the first custom-provider release. Keep
+	// decoding them so an existing encrypted state can be upgraded safely.
+	Kind      string    `json:"kind,omitempty"`
+	APIKey    string    `json:"apiKey,omitempty"`
 	Name      string    `json:"name"`
 	Enabled   bool      `json:"enabled"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -78,7 +82,7 @@ type CustomAccount struct {
 	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
 }
 
-func (c Connection) isCustom() bool { return c.Provider == "custom" }
+func (c Connection) isCustom() bool { return c.Provider == "custom" || c.Kind == "custom" }
 
 type RequestLog struct {
 	ID                string    `json:"id"`
@@ -215,6 +219,54 @@ func token() string {
 }
 func digest(s string) string { v := sha256.Sum256([]byte(s)); return hex.EncodeToString(v[:]) }
 func now() time.Time         { return time.Now().UTC() }
+
+// migrateLegacyCustomConnections upgrades the first custom-provider schema.
+// That release kept the primary upstream key both on Connection.APIKey and in
+// CustomAccounts, and identified the connection with Kind. Keep accepting
+// those fields on decode, but persist one canonical account representation so
+// removing or rotating a key cannot accidentally fall back to the old copy.
+func migrateLegacyCustomConnections(d *diskState) bool {
+	upgraded := false
+	for id, conn := range d.Connections {
+		if !conn.isCustom() {
+			continue
+		}
+		changed := false
+		if conn.Provider != "custom" {
+			conn.Provider = "custom"
+			changed = true
+		}
+		if len(conn.CustomAccounts) == 0 && strings.TrimSpace(conn.APIKey) != "" {
+			key := strings.TrimSpace(conn.APIKey)
+			conn.CustomAccounts = []CustomAccount{{
+				ID:        "custom-account-" + digest(key)[:16],
+				Name:      "Primary API key",
+				APIKey:    key,
+				Enabled:   true,
+				CreatedAt: conn.CreatedAt,
+			}}
+			changed = true
+		}
+		if !conn.SupportsStreaming && !conn.SupportsNonStreaming {
+			conn.SupportsStreaming, conn.SupportsNonStreaming = true, true
+			changed = true
+		}
+		if conn.Kind != "" {
+			conn.Kind = ""
+			changed = true
+		}
+		if conn.APIKey != "" {
+			conn.APIKey = ""
+			changed = true
+		}
+		if changed {
+			d.Connections[id] = conn
+			upgraded = true
+		}
+	}
+	return upgraded
+}
+
 func NewStore(dir, admin string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
@@ -277,6 +329,9 @@ func NewStore(dir, admin string) (*Store, error) {
 		return nil, e
 	}
 	upgraded := false
+	if migrateLegacyCustomConnections(&s.state) {
+		upgraded = true
+	}
 	// Aggregates added by later versions start from retained request history,
 	// so a new chart includes usage recorded before the upgrade. Daily history
 	// predates the request log and is never rebuilt.
