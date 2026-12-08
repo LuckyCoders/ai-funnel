@@ -1,39 +1,117 @@
 package funnel
 
 import (
-	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
+// A custom connection forwards OpenAI-compatible requests to its own base URL
+// with one of its own API keys. It bypasses the SDK: nothing is translated or
+// retried, and there are no quotas to read.
+
 const (
-	customProviderKind  = "custom"
 	customWireResponses = "responses"
 	customWireChat      = "chat_completions"
 )
 
-func customWireAPI(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	if value == customWireChat {
-		return customWireChat
-	}
-	return customWireResponses
+// Redirects are not followed, so an upstream cannot send the API key elsewhere.
+var customHTTP = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+var customIdentifier = regexp.MustCompile(`^([A-Za-z_-][A-Za-z0-9_-]{0,63})?$`)
+
+// customSettings is what the dashboard may set on a custom connection.
+// Absent fields keep their value.
+type customSettings struct {
+	Enabled              *bool     `json:"enabled"`
+	Name                 *string   `json:"name"`
+	BaseURL              *string   `json:"baseUrl"`
+	WireAPI              *string   `json:"wireApi"`
+	Models               *[]string `json:"models"`
+	SupportsStreaming    *bool     `json:"supportsStreaming"`
+	SupportsNonStreaming *bool     `json:"supportsNonStreaming"`
+	ProviderID           *string   `json:"providerId"`
+	OpenCodeProviderID   *string   `json:"openCodeProviderId"`
+	OpenCodePackage      *string   `json:"openCodePackage"`
+	ModelName            *string   `json:"modelName"`
+	ModelContextWindow   *int      `json:"modelContextWindow"`
+	ModelOutputLimit     *int      `json:"modelOutputLimit"`
 }
 
+func setIfGiven[T any](dst, src *T) {
+	if src != nil {
+		*dst = *src
+	}
+}
+
+// apply sets the supplied fields and validates the result. Its errors are
+// shown in the dashboard.
+func (s customSettings) apply(conn *Connection) error {
+	setIfGiven(&conn.Enabled, s.Enabled)
+	setIfGiven(&conn.Name, s.Name)
+	setIfGiven(&conn.BaseURL, s.BaseURL)
+	setIfGiven(&conn.WireAPI, s.WireAPI)
+	setIfGiven(&conn.SupportsStreaming, s.SupportsStreaming)
+	setIfGiven(&conn.SupportsNonStreaming, s.SupportsNonStreaming)
+	setIfGiven(&conn.ProviderID, s.ProviderID)
+	setIfGiven(&conn.OpenCodeProviderID, s.OpenCodeProviderID)
+	setIfGiven(&conn.OpenCodePackage, s.OpenCodePackage)
+	setIfGiven(&conn.ModelName, s.ModelName)
+	setIfGiven(&conn.ModelContextWindow, s.ModelContextWindow)
+	setIfGiven(&conn.ModelOutputLimit, s.ModelOutputLimit)
+	for _, text := range []*string{&conn.Name, &conn.BaseURL, &conn.WireAPI, &conn.ProviderID, &conn.OpenCodeProviderID, &conn.OpenCodePackage, &conn.ModelName} {
+		*text = strings.TrimSpace(*text)
+	}
+	if s.Models != nil {
+		conn.Models = normalizeCustomModels(*s.Models)
+	}
+	conn.BaseURL = strings.TrimRight(conn.BaseURL, "/")
+	u, err := url.Parse(conn.BaseURL)
+	if err != nil || len(conn.BaseURL) > 2048 || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("Supply an HTTP(S) base URL without credentials or query parameters.")
+	}
+	if conn.Name == "" {
+		conn.Name = u.Hostname()
+	}
+	if conn.WireAPI == "" {
+		conn.WireAPI = customWireResponses
+	}
+	limit := func(n int) bool { return n >= 0 && n <= 10_000_000 }
+	switch {
+	case len(conn.Name) > 80:
+		return fmt.Errorf("Use a connection name of 80 characters or fewer.")
+	case conn.WireAPI != customWireResponses && conn.WireAPI != customWireChat:
+		return fmt.Errorf("Choose the Responses or Chat Completions API.")
+	case !conn.SupportsStreaming && !conn.SupportsNonStreaming:
+		return fmt.Errorf("Enable streaming or non-streaming responses.")
+	case !customIdentifier.MatchString(conn.ProviderID) || !customIdentifier.MatchString(conn.OpenCodeProviderID):
+		return fmt.Errorf("Provider IDs may contain only letters, numbers, hyphens and underscores.")
+	case len(conn.OpenCodePackage) > 214 || strings.ContainsAny(conn.OpenCodePackage, " \t\r\n"):
+		return fmt.Errorf("Supply a valid OpenCode npm package.")
+	case len(conn.ModelName) > 120 || strings.ContainsAny(conn.ModelName, "\r\n"):
+		return fmt.Errorf("Use a model display name of 120 characters or fewer.")
+	case !limit(conn.ModelContextWindow) || !limit(conn.ModelOutputLimit):
+		return fmt.Errorf("Supply valid model limits.")
+	}
+	return nil
+}
+
+// Accepts one ID per entry or several separated by commas or newlines.
 func normalizeCustomModels(models []string) []string {
 	seen := map[string]bool{}
-	out := make([]string, 0, len(models))
+	out := []string{}
 	for _, raw := range models {
 		for _, value := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == '\n' || r == '\r' }) {
 			value = strings.TrimSpace(value)
@@ -48,530 +126,370 @@ func normalizeCustomModels(models []string) []string {
 	return out
 }
 
-func validateCustomBaseURL(raw string) (string, error) {
-	value := strings.TrimRight(strings.TrimSpace(raw), "/")
-	if value == "" || len(value) > 2048 {
-		return "", fmt.Errorf("supply a custom provider base URL")
-	}
-	u, err := url.Parse(value)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("custom provider base URL must be an HTTP(S) URL without credentials or query parameters")
-	}
-	return value, nil
-}
-
-func validateCustomConnection(baseURL, apiKey, wireAPI string, models []string, contextWindow int) (string, string, []string, int, error) {
-	base, err := validateCustomBaseURL(baseURL)
-	if err != nil {
-		return "", "", nil, 0, err
-	}
-	key, err := validateCustomAPIKey(apiKey)
-	if err != nil {
-		return "", "", nil, 0, err
-	}
-	models = normalizeCustomModels(models)
-	if contextWindow < 0 || contextWindow > 10_000_000 {
-		return "", "", nil, 0, fmt.Errorf("supply a valid model context window")
-	}
-	return base, key, models, contextWindow, nil
-}
-
-func validateCustomAPIKey(raw string) (string, error) {
-	key := strings.TrimSpace(raw)
-	if key == "" || len(key) > 4096 || strings.ContainsAny(key, "\r\n") {
-		return "", fmt.Errorf("supply a valid custom provider API key")
-	}
-	return key, nil
-}
-
-func validateCustomAccountName(raw string) (string, error) {
-	name := strings.TrimSpace(raw)
-	if name == "" || len(name) > 80 {
-		return "", fmt.Errorf("supply a custom account name under 80 characters")
-	}
-	return name, nil
-}
-
 func newCustomAccount(name, apiKey string) (CustomAccount, error) {
-	key, err := validateCustomAPIKey(apiKey)
-	if err != nil {
-		return CustomAccount{}, err
-	}
-	if strings.TrimSpace(name) == "" {
-		name = "API key"
-	}
-	name, err = validateCustomAccountName(name)
-	if err != nil {
-		return CustomAccount{}, err
-	}
-	return CustomAccount{ID: "custom-account-" + token()[:16], Name: name, APIKey: key, Enabled: true, CreatedAt: now()}, nil
-}
-
-func validateCustomName(raw string) (string, error) {
-	name := strings.TrimSpace(raw)
+	name, apiKey = strings.TrimSpace(name), strings.TrimSpace(apiKey)
 	if name == "" || len(name) > 80 {
-		return "", fmt.Errorf("supply a custom provider name under 80 characters")
+		return CustomAccount{}, fmt.Errorf("Supply an account name of 80 characters or fewer.")
 	}
-	return name, nil
+	if apiKey == "" || len(apiKey) > 4096 || strings.ContainsAny(apiKey, "\r\n") {
+		return CustomAccount{}, fmt.Errorf("Supply the upstream API key.")
+	}
+	return CustomAccount{ID: "custom-account-" + token()[:16], Name: name, APIKey: apiKey, Enabled: true, CreatedAt: now()}, nil
 }
 
-func defaultCustomName(baseURL string) string {
-	u, err := url.Parse(strings.TrimSpace(baseURL))
-	if err == nil && u.Hostname() != "" {
-		return u.Hostname()
+// pickCustomAccount returns the least recently used enabled account among the
+// allowed IDs, so requests rotate through the pool. Nil allows every account.
+func pickCustomAccount(conn Connection, allowed []string) *CustomAccount {
+	used := func(a *CustomAccount) time.Time {
+		if a.LastUsedAt == nil {
+			return time.Time{}
+		}
+		return *a.LastUsedAt
 	}
-	return "Custom provider"
-}
-
-func validateCustomIdentifier(raw, label, fallback string) (string, error) {
-	value := strings.TrimSpace(raw)
-	if value == "" {
-		value = fallback
-	}
-	if len(value) > 64 {
-		return "", fmt.Errorf("%s must be 64 characters or fewer", label)
-	}
-	for i, r := range value {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9' && i > 0) || r == '_' || r == '-' {
+	var picked *CustomAccount
+	for i := range conn.CustomAccounts {
+		account := &conn.CustomAccounts[i]
+		if !account.Enabled || (allowed != nil && !contains(allowed, account.ID)) {
 			continue
 		}
-		return "", fmt.Errorf("%s may contain only letters, numbers, hyphens and underscores", label)
-	}
-	return value, nil
-}
-
-func validateCustomPackage(raw string) (string, error) {
-	value := strings.TrimSpace(raw)
-	if value == "" {
-		value = "@ai-sdk/openai"
-	}
-	if len(value) > 256 || strings.ContainsAny(value, "\r\n") {
-		return "", fmt.Errorf("OpenCode npm package is invalid")
-	}
-	return value, nil
-}
-
-func validateCustomModelMetadata(name string, contextWindow, outputLimit int) (string, int, int, error) {
-	name = strings.TrimSpace(name)
-	if len(name) > 120 || strings.ContainsAny(name, "\r\n") {
-		return "", 0, 0, fmt.Errorf("custom model display name is invalid")
-	}
-	if contextWindow < 0 || contextWindow > 10_000_000 || outputLimit < 0 || outputLimit > 10_000_000 {
-		return "", 0, 0, fmt.Errorf("supply valid custom model limits")
-	}
-	return name, contextWindow, outputLimit, nil
-}
-
-func customCapabilities(conn Connection) (streaming, nonStreaming bool) {
-	streaming, nonStreaming = conn.SupportsStreaming, conn.SupportsNonStreaming
-	// Connections saved before capability flags existed have both zero-valued.
-	// Preserve their old behavior: both request modes were accepted.
-	if !streaming && !nonStreaming {
-		return true, true
-	}
-	return streaming, nonStreaming
-}
-
-func newCustomConnection(name, providerID, openCodeProviderID, openCodePackage, baseURL, apiKey, wireAPI string, models []string, modelName string, contextWindow, outputLimit int) (Connection, error) {
-	var err error
-	if strings.TrimSpace(name) == "" {
-		name = defaultCustomName(baseURL)
-	}
-	name, err = validateCustomName(name)
-	if err != nil {
-		return Connection{}, err
-	}
-	providerID, err = validateCustomIdentifier(providerID, "provider ID", "openai")
-	if err != nil {
-		return Connection{}, err
-	}
-	openCodeProviderID, err = validateCustomIdentifier(openCodeProviderID, "OpenCode provider ID", providerID+"_compatible")
-	if err != nil {
-		return Connection{}, err
-	}
-	openCodePackage, err = validateCustomPackage(openCodePackage)
-	if err != nil {
-		return Connection{}, err
-	}
-	modelName, contextWindow, outputLimit, err = validateCustomModelMetadata(modelName, contextWindow, outputLimit)
-	if err != nil {
-		return Connection{}, err
-	}
-	base, key, normalizedModels, window, err := validateCustomConnection(baseURL, apiKey, wireAPI, models, contextWindow)
-	if err != nil {
-		return Connection{}, err
-	}
-	account, err := newCustomAccount("Primary API key", key)
-	if err != nil {
-		return Connection{}, err
-	}
-	return Connection{
-		ID:                   "custom-" + token()[:16],
-		Provider:             "custom",
-		Kind:                 customProviderKind,
-		Name:                 name,
-		Enabled:              true,
-		CreatedAt:            now(),
-		BaseURL:              base,
-		APIKey:               key,
-		WireAPI:              customWireAPI(wireAPI),
-		ProviderID:           providerID,
-		OpenCodeProviderID:   openCodeProviderID,
-		OpenCodePackage:      openCodePackage,
-		Models:               normalizedModels,
-		ModelName:            modelName,
-		ModelContextWindow:   window,
-		ModelOutputLimit:     outputLimit,
-		SupportsStreaming:    true,
-		SupportsNonStreaming: true,
-		CustomAccounts:       []CustomAccount{account},
-	}, nil
-}
-
-func customAccounts(conn Connection) []CustomAccount {
-	if len(conn.CustomAccounts) > 0 {
-		return append([]CustomAccount(nil), conn.CustomAccounts...)
-	}
-	if conn.APIKey == "" {
-		return nil
-	}
-	// Compatibility for state created before custom accounts were introduced.
-	return []CustomAccount{{ID: "custom-account-" + digest(conn.APIKey)[:16], Name: "Primary API key", APIKey: conn.APIKey, Enabled: true, CreatedAt: conn.CreatedAt}}
-}
-
-func publicCustomAccounts(conn Connection) []Account {
-	accounts := customAccounts(conn)
-	out := make([]Account, 0, len(accounts))
-	for _, account := range accounts {
-		status := "active"
-		if !account.Enabled {
-			status = "paused"
+		if picked == nil || used(account).Before(used(picked)) {
+			picked = account
 		}
-		out = append(out, Account{ID: account.ID, Name: account.Name, Plan: "API key", Status: status, Quotas: []Quota{}})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
+	return picked
 }
 
-func (a *App) syncCustomConnection(ctx context.Context, conn Connection) (Connection, error) {
-	models, err := a.customModels(ctx, conn)
-	if err != nil {
-		return conn, err
+// customModels reads the upstream model catalog.
+func customModels(ctx context.Context, conn Connection) ([]string, error) {
+	account := pickCustomAccount(conn, nil)
+	if account == nil {
+		return nil, fmt.Errorf("no enabled account")
 	}
-	if err := a.store.change(func(d *diskState) error {
-		current, ok := d.Connections[conn.ID]
-		if !ok {
-			return fmt.Errorf("connection not found")
-		}
-		current.Models = models
-		d.Connections[conn.ID] = current
-		conn = current
-		return nil
-	}); err != nil {
-		return conn, err
-	}
-	return conn, nil
-}
-
-func customEndpoint(baseURL, suffix string) (string, error) {
-	base, err := validateCustomBaseURL(baseURL)
-	if err != nil {
-		return "", err
-	}
-	suffix = "/" + strings.TrimLeft(suffix, "/")
-	u, err := url.Parse(base)
-	if err != nil {
-		return "", err
-	}
-	u.Path = strings.TrimRight(u.Path, "/") + suffix
-	return u.String(), nil
-}
-
-func customProviderPath(path string) string {
-	if strings.HasPrefix(path, "/v1/") {
-		return strings.TrimPrefix(path, "/v1")
-	}
-	return path
-}
-
-func customPathAllowed(conn Connection, path string) bool {
-	if path == "/v1/models" {
-		return true
-	}
-	switch customWireAPI(conn.WireAPI) {
-	case customWireChat:
-		return path == "/v1/chat/completions"
-	default:
-		return path == "/v1/responses"
-	}
-}
-
-type customModel struct {
-	ID string `json:"id"`
-}
-
-type customModelsResponse struct {
-	Data []customModel `json:"data"`
-}
-
-func (a *App) customModels(ctx context.Context, conn Connection) ([]string, error) {
-	endpoint, err := customEndpoint(conn.BaseURL, "/models")
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, "GET", conn.BaseURL+"/models", nil)
 	if err != nil {
 		return nil, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("Authorization", "Bearer "+conn.APIKey)
+	request.Header.Set("Authorization", "Bearer "+account.APIKey)
 	request.Header.Set("Accept", "application/json")
-	response, err := customHTTPClient().Do(request)
+	response, err := customHTTP.Do(request)
 	if err != nil {
 		return nil, err
 	}
 	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("custom provider model discovery returned HTTP %d", response.StatusCode)
+	var data struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
 	}
-	var data customModelsResponse
-	if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&data); err != nil {
-		return nil, fmt.Errorf("custom provider model catalog is invalid")
+	if response.StatusCode != 200 || json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&data) != nil {
+		return nil, fmt.Errorf("model catalog unavailable")
 	}
-	models := make([]string, 0, len(data.Data))
-	for _, model := range data.Data {
-		models = append(models, model.ID)
+	ids := make([]string, len(data.Data))
+	for i, model := range data.Data {
+		ids[i] = model.ID
 	}
-	models = normalizeCustomModels(models)
-	if len(models) == 0 {
-		return nil, fmt.Errorf("custom provider returned no models")
+	if ids = normalizeCustomModels(ids); len(ids) == 0 {
+		return nil, fmt.Errorf("model catalog is empty")
 	}
-	return models, nil
+	return ids, nil
 }
 
-func customHTTPClient() *http.Client {
-	return &http.Client{
-		Timeout: 15 * time.Minute,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
+func publicCustomConnection(conn Connection) gin.H {
+	accounts := make([]Account, len(conn.CustomAccounts))
+	for i, account := range conn.CustomAccounts {
+		status := "active"
+		if !account.Enabled {
+			status = "paused"
+		}
+		accounts[i] = Account{ID: account.ID, Name: account.Name, Plan: "API key", Status: status, Quotas: []Quota{}}
 	}
+	return gin.H{"id": conn.ID, "provider": conn.Provider, "name": conn.Name, "enabled": conn.Enabled, "createdAt": conn.CreatedAt, "accounts": accounts, "archivedAccounts": []Account{}, "models": conn.Models, "syncedAt": nil, "error": nil, "hasApiKey": true, "hasManagementAccess": true,
+		"baseUrl": conn.BaseURL, "wireApi": conn.WireAPI, "supportsStreaming": conn.SupportsStreaming, "supportsNonStreaming": conn.SupportsNonStreaming,
+		"providerId": conn.ProviderID, "openCodeProviderId": conn.OpenCodeProviderID, "openCodePackage": conn.OpenCodePackage, "modelName": conn.ModelName, "modelContextWindow": conn.ModelContextWindow, "modelOutputLimit": conn.ModelOutputLimit}
 }
 
-type customUsage struct {
-	Tokens      *Tokens
-	Model       string
-	ServiceTier string
-}
-
-func jsonNumber(value any) int64 {
-	switch v := value.(type) {
-	case float64:
-		return int64(v)
-	case json.Number:
-		n, _ := strconv.ParseInt(string(v), 10, 64)
-		return n
-	default:
-		return 0
+func (a *App) createCustomConnection(c *gin.Context, settings customSettings, apiKey string) {
+	conn := Connection{ID: "custom-" + token()[:16], Provider: "custom", Enabled: true, CreatedAt: now(), SupportsStreaming: true, SupportsNonStreaming: true}
+	account, err := newCustomAccount("Primary API key", apiKey)
+	if err == nil {
+		err = settings.apply(&conn)
 	}
-}
-
-func usageObject(value map[string]any, fallbackModel string) customUsage {
-	usage, _ := value["usage"].(map[string]any)
-	if usage == nil {
-		if nested, ok := value["response"].(map[string]any); ok {
-			return usageObject(nested, fallbackModel)
-		}
-		return customUsage{Model: str(value["model"])}
-	}
-	input := jsonNumber(usage["input_tokens"])
-	if input == 0 {
-		input = jsonNumber(usage["prompt_tokens"])
-	}
-	output := jsonNumber(usage["output_tokens"])
-	if output == 0 {
-		output = jsonNumber(usage["completion_tokens"])
-	}
-	total := jsonNumber(usage["total_tokens"])
-	if total == 0 {
-		total = input + output
-	}
-	cacheRead, reasoning := int64(0), int64(0)
-	for _, key := range []string{"input_tokens_details", "prompt_tokens_details"} {
-		if details, ok := usage[key].(map[string]any); ok {
-			cacheRead = max(cacheRead, jsonNumber(details["cached_tokens"]))
-		}
-	}
-	for _, key := range []string{"output_tokens_details", "completion_tokens_details"} {
-		if details, ok := usage[key].(map[string]any); ok {
-			reasoning = max(reasoning, jsonNumber(details["reasoning_tokens"]))
-		}
-	}
-	return customUsage{
-		Tokens: &Tokens{Input: max(0, input-cacheRead), CacheRead: cacheRead, Output: max(0, output-reasoning), Reasoning: reasoning, Total: total},
-		Model: func() string {
-			if model := str(value["model"]); model != "" {
-				return model
-			}
-			return fallbackModel
-		}(),
-		ServiceTier: str(value["service_tier"]),
-	}
-}
-
-func usageFromJSON(body []byte, fallbackModel string) customUsage {
-	var value map[string]any
-	if json.Unmarshal(body, &value) != nil {
-		return customUsage{Model: fallbackModel}
-	}
-	return usageObject(value, fallbackModel)
-}
-
-func usageFromSSE(body []byte, fallbackModel string) customUsage {
-	var result customUsage
-	scanner := bufio.NewScanner(bytes.NewReader(body))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
-			continue
-		}
-		usage := usageFromJSON([]byte(data), fallbackModel)
-		if usage.Tokens != nil {
-			result = usage
-		}
-		if usage.Model != "" {
-			result.Model = usage.Model
-		}
-	}
-	if result.Model == "" {
-		result.Model = fallbackModel
-	}
-	return result
-}
-
-func copyCustomHeaders(dst http.ResponseWriter, src http.Header) {
-	for key, values := range src {
-		if strings.EqualFold(key, "Content-Length") || strings.EqualFold(key, "Transfer-Encoding") || strings.EqualFold(key, "Connection") || strings.EqualFold(key, "Set-Cookie") {
-			continue
-		}
-		for _, value := range values {
-			dst.Header().Add(key, value)
-		}
-	}
-}
-
-func (a *App) customProvider(c *gin.Context, conn Connection, keyID, accountID, model, path string, body []byte) {
-	if !customPathAllowed(conn, path) {
-		fail(c, 404, "This connection does not support that API transport.")
+	if err != nil {
+		fail(c, 400, err.Error())
 		return
 	}
-	if path == "/v1/models" {
-		models := append([]string(nil), conn.Models...)
-		if len(models) == 0 {
-			models, _ = a.customModels(c.Request.Context(), conn)
+	conn.CustomAccounts = []CustomAccount{account}
+	if len(conn.Models) == 0 {
+		if conn.Models, err = customModels(c.Request.Context(), conn); err != nil {
+			fail(c, 502, "Could not read the upstream model list. Check the base URL and API key, or enter the models under Advanced settings.")
+			return
 		}
-		allowed := c.Request.Context().Value(customAllowedModelsKey{})
-		grantModels, _ := allowed.([]string)
-		data := make([]gin.H, 0, len(models))
-		for _, id := range models {
-			if grantModels == nil || contains(grantModels, id) {
+	}
+	if a.save(c, func(d *diskState) error { d.Connections[conn.ID] = conn; return nil }) {
+		c.JSON(201, publicCustomConnection(conn))
+	}
+}
+
+// changeCustomConnection edits the stored connection, so a concurrent edit or
+// request cannot be overwritten by a stale copy.
+func (a *App) changeCustomConnection(c *gin.Context, id string, fn func(*Connection) error) {
+	var conn Connection
+	status := 400
+	err := a.store.change(func(d *diskState) error {
+		var ok bool
+		if conn, ok = d.Connections[id]; !ok {
+			status = 404
+			return fmt.Errorf("Connection not found.")
+		}
+		if err := fn(&conn); err != nil {
+			return err
+		}
+		d.Connections[id] = conn
+		status = 500
+		return nil
+	})
+	if err != nil {
+		if status == 500 {
+			fail(c, 500, "Could not save application state.")
+		} else {
+			fail(c, status, err.Error())
+		}
+		return
+	}
+	c.JSON(200, publicCustomConnection(conn))
+}
+
+// customRoute serves the dashboard routes below /connections/<id> that differ
+// for a custom connection. It reports whether it handled the request.
+func (a *App) customRoute(c *gin.Context, conn Connection, parts []string, m string) bool {
+	discover := func() ([]string, bool) {
+		models, err := customModels(c.Request.Context(), conn)
+		if err != nil {
+			fail(c, 502, "Could not read the upstream model list.")
+		}
+		return models, err == nil
+	}
+	switch {
+	case len(parts) == 0 && m == "PATCH":
+		var settings customSettings
+		if !decode(c, &settings) {
+			return true
+		}
+		// Check against a copy first: discovery cannot run inside the store.
+		if err := settings.apply(&conn); err != nil {
+			fail(c, 400, err.Error())
+			return true
+		}
+		if len(conn.Models) == 0 {
+			models, ok := discover()
+			if !ok {
+				return true
+			}
+			settings.Models = &models
+		}
+		a.changeCustomConnection(c, conn.ID, settings.apply)
+	case len(parts) == 1 && parts[0] == "sync" && m == "POST":
+		if models, ok := discover(); ok {
+			a.changeCustomConnection(c, conn.ID, func(conn *Connection) error { conn.Models = models; return nil })
+		}
+	case len(parts) == 1 && parts[0] == "accounts" && m == "POST":
+		var b struct {
+			Name   string `json:"name"`
+			APIKey string `json:"apiKey"`
+		}
+		if !decode(c, &b) {
+			return true
+		}
+		account, err := newCustomAccount(b.Name, b.APIKey)
+		if err != nil {
+			fail(c, 400, err.Error())
+			return true
+		}
+		a.changeCustomConnection(c, conn.ID, func(conn *Connection) error {
+			conn.CustomAccounts = append(conn.CustomAccounts, account)
+			return nil
+		})
+	case len(parts) == 2 && parts[0] == "accounts" && (m == "PATCH" || m == "DELETE"):
+		var b struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if m == "PATCH" {
+			if !decode(c, &b) {
+				return true
+			}
+			if b.Enabled == nil {
+				fail(c, 400, "Supply the account state.")
+				return true
+			}
+		}
+		a.changeCustomConnection(c, conn.ID, func(conn *Connection) error {
+			for i, account := range conn.CustomAccounts {
+				if account.ID != parts[1] {
+					continue
+				}
+				if m == "PATCH" {
+					conn.CustomAccounts[i].Enabled = *b.Enabled
+				} else if len(conn.CustomAccounts) == 1 {
+					return fmt.Errorf("Keep at least one API key on this connection.")
+				} else {
+					conn.CustomAccounts = slices.Delete(conn.CustomAccounts, i, i+1)
+				}
+				return nil
+			}
+			return fmt.Errorf("Account not found.")
+		})
+	default:
+		return false
+	}
+	return true
+}
+
+// customUsage is the token usage in a Responses or Chat Completions body.
+// The two APIs name the same counts differently.
+type customUsage struct {
+	Model       string `json:"model"`
+	ServiceTier string `json:"service_tier"`
+	Usage       *struct {
+		Input             int64              `json:"input_tokens"`
+		Prompt            int64              `json:"prompt_tokens"`
+		Output            int64              `json:"output_tokens"`
+		Completion        int64              `json:"completion_tokens"`
+		Total             int64              `json:"total_tokens"`
+		InputDetails      customTokenDetails `json:"input_tokens_details"`
+		PromptDetails     customTokenDetails `json:"prompt_tokens_details"`
+		OutputDetails     customTokenDetails `json:"output_tokens_details"`
+		CompletionDetails customTokenDetails `json:"completion_tokens_details"`
+	} `json:"usage"`
+	// Responses stream events wrap the response object.
+	Response *customUsage `json:"response"`
+}
+
+type customTokenDetails struct {
+	Cached    int64 `json:"cached_tokens"`
+	Reasoning int64 `json:"reasoning_tokens"`
+}
+
+// readCustomUsage returns the model, service tier and tokens a response
+// reported. A stream reports them in its data events, the tokens near the end.
+func readCustomUsage(body []byte, stream bool) (model, tier string, tokens *Tokens) {
+	read := func(data []byte) {
+		var v customUsage
+		_ = json.Unmarshal(data, &v)
+		if v.Response != nil {
+			v = *v.Response
+		}
+		if v.Model != "" {
+			model = v.Model
+		}
+		if v.ServiceTier != "" {
+			tier = v.ServiceTier
+		}
+		if u := v.Usage; u != nil {
+			input, output := max(u.Input, u.Prompt), max(u.Output, u.Completion)
+			cached, reasoning := max(u.InputDetails.Cached, u.PromptDetails.Cached), max(u.OutputDetails.Reasoning, u.CompletionDetails.Reasoning)
+			// OpenAI counts cached input inside input and reasoning inside output.
+			tokens = &Tokens{Input: max(0, input-cached), CacheRead: cached, Output: max(0, output-reasoning), Reasoning: reasoning, Total: max(u.Total, input+output)}
+		}
+	}
+	if !stream {
+		read(body)
+		return
+	}
+	for _, line := range bytes.Split(body, []byte("\n")) {
+		if data, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:")); ok {
+			read(data)
+		}
+	}
+	return
+}
+
+// customProvider serves an authorized client request. authorizeProvider has
+// already narrowed conn.CustomAccounts to the account it picked.
+func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID, model, path string, body []byte) {
+	account := conn.CustomAccounts[0]
+	started := time.Now()
+	entry := RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID, AccountID: account.ID, AccountName: account.Name, Plan: "API key", Model: model, Provider: conn.Provider, Transport: "HTTP"}
+	defer func() {
+		entry.Status, entry.DurationMs = c.Writer.Status(), time.Since(started).Milliseconds()
+		a.logRequest(entry)
+	}()
+	if path == "/v1/models" {
+		data := []gin.H{}
+		for _, id := range conn.Models {
+			if grant.Models == nil || contains(grant.Models, id) {
 				data = append(data, gin.H{"id": id, "object": "model"})
 			}
 		}
 		c.JSON(200, gin.H{"object": "list", "data": data})
 		return
 	}
-	var requestBody map[string]any
-	if json.Unmarshal(body, &requestBody) != nil {
-		fail(c, 400, "Custom provider request body is invalid.")
+	if (path == "/v1/responses") != (conn.WireAPI == customWireResponses) {
+		fail(c, 404, "This connection does not serve that API.")
 		return
 	}
-	stream, _ := requestBody["stream"].(bool)
-	supportsStreaming, supportsNonStreaming := customCapabilities(conn)
-	if stream && !supportsStreaming {
-		fail(c, 400, "This custom connection does not support streaming responses.")
+	var b struct {
+		Stream bool `json:"stream"`
+	}
+	_ = json.Unmarshal(body, &b)
+	if b.Stream && !conn.SupportsStreaming {
+		fail(c, 400, "This connection does not support streaming responses.")
 		return
 	}
-	if !stream && !supportsNonStreaming {
-		fail(c, 400, "This custom connection does not support non-streaming responses.")
+	if !b.Stream && !conn.SupportsNonStreaming {
+		fail(c, 400, "This connection does not support non-streaming responses.")
 		return
 	}
-	endpoint, err := customEndpoint(conn.BaseURL, customProviderPath(path))
+	// No overall timeout: a long stream ends when the client or upstream does.
+	request, err := http.NewRequestWithContext(c.Request.Context(), "POST", conn.BaseURL+strings.TrimPrefix(path, "/v1"), bytes.NewReader(body))
 	if err != nil {
 		fail(c, 502, "Custom provider URL is invalid.")
 		return
 	}
-	request, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, endpoint, bytes.NewReader(body))
-	if err != nil {
-		fail(c, 502, "Could not create custom provider request.")
-		return
-	}
-	request.Header.Set("Authorization", "Bearer "+conn.APIKey)
-	request.Header.Set("Content-Type", c.GetHeader("Content-Type"))
+	request.Header.Set("Authorization", "Bearer "+account.APIKey)
+	request.Header.Set("Content-Type", "application/json")
 	if accept := c.GetHeader("Accept"); accept != "" {
 		request.Header.Set("Accept", accept)
 	}
-	started := time.Now()
-	requestID := token()[:24]
-	response, err := customHTTPClient().Do(request)
+	response, err := customHTTP.Do(request)
 	if err != nil {
-		a.logRequest(RequestLog{ID: requestID, At: now(), ConnectionID: conn.ID, KeyID: keyID, AccountID: accountID, Model: model, Provider: conn.Provider, Transport: "HTTP", Status: 502, DurationMs: time.Since(started).Milliseconds(), ErrorCode: "custom_upstream_transport"})
+		entry.ErrorCode = "custom_upstream_transport"
 		fail(c, 502, "Custom provider request failed.")
 		return
 	}
 	defer response.Body.Close()
-	copyCustomHeaders(c.Writer, response.Header)
-	if stream {
-		c.Status(response.StatusCode)
-		var captured bytes.Buffer
-		reader := make([]byte, 32<<10)
-		for {
-			n, readErr := response.Body.Read(reader)
-			if n > 0 {
-				chunk := reader[:n]
-				_, _ = captured.Write(chunk)
-				_, _ = c.Writer.Write(chunk)
-				if flusher, ok := c.Writer.(http.Flusher); ok {
-					flusher.Flush()
-				}
-			}
-			if readErr != nil {
-				break
-			}
-		}
-		usage := usageFromSSE(captured.Bytes(), model)
-		a.logCustomRequest(requestID, started, conn, keyID, accountID, model, response.StatusCode, "SSE", usage)
-		return
-	}
-	responseBody, readErr := io.ReadAll(io.LimitReader(response.Body, 128<<20))
-	if readErr != nil {
-		a.logRequest(RequestLog{ID: requestID, At: now(), ConnectionID: conn.ID, KeyID: keyID, AccountID: accountID, Model: model, Provider: conn.Provider, Transport: "HTTP", Status: 502, DurationMs: time.Since(started).Milliseconds(), ErrorCode: "custom_upstream_read"})
-		fail(c, 502, "Could not read custom provider response.")
-		return
-	}
-	usage := usageFromJSON(responseBody, model)
-	a.logCustomRequest(requestID, started, conn, keyID, accountID, model, response.StatusCode, "HTTP", usage)
-	c.Status(response.StatusCode)
-	_, _ = c.Writer.Write(responseBody)
-}
-
-type customAllowedModelsKey struct{}
-
-func (a *App) logCustomRequest(id string, started time.Time, conn Connection, keyID, accountID, model string, status int, transport string, usage customUsage) {
-	entry := RequestLog{ID: id, At: now(), ConnectionID: conn.ID, KeyID: keyID, AccountID: accountID, Model: model, Provider: conn.Provider, Transport: transport, Status: status, DurationMs: time.Since(started).Milliseconds()}
-	if usage.Model != "" {
-		entry.Model = usage.Model
-	}
-	if status >= 400 {
+	if response.StatusCode >= 400 {
 		entry.ErrorCode = "custom_upstream_error"
 	}
-	if usage.Tokens != nil {
-		entry.Tokens = usage.Tokens
-		cost := estimateCost(conn.Provider, entry.Model, usage.ServiceTier, *usage.Tokens)
-		entry.Cost = &cost
+	for key, values := range response.Header {
+		switch key {
+		case "Content-Length", "Transfer-Encoding", "Connection", "Set-Cookie":
+		default:
+			c.Writer.Header()[key] = values
+		}
 	}
-	a.logRequest(entry)
+	c.Status(response.StatusCode)
+	if b.Stream {
+		entry.Transport = "SSE"
+	}
+	// Forward as it arrives, keeping a copy to read the usage from.
+	var captured bytes.Buffer
+	chunk := make([]byte, 32<<10)
+	for {
+		n, err := response.Body.Read(chunk)
+		if n > 0 {
+			captured.Write(chunk[:n])
+			_, _ = c.Writer.Write(chunk[:n])
+			c.Writer.Flush()
+		}
+		if err != nil {
+			break
+		}
+	}
+	responseModel, tier, tokens := readCustomUsage(captured.Bytes(), b.Stream)
+	if tokens != nil {
+		cost := estimateCost(conn.Provider, cmp.Or(responseModel, model), tier, *tokens)
+		entry.Tokens, entry.Cost = tokens, &cost
+	}
 }

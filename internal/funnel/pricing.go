@@ -45,33 +45,23 @@ func estimateCost(provider, model, tier string, t Tokens) Cost {
 	c := Cost{Model: model, Tier: tier, Version: "2026-11-11"}
 	name := strings.TrimSpace(strings.Split(model, "(")[0])
 	name = strings.TrimSuffix(name, "-latest")
-	// OpenAI-compatible catalogs often qualify GPT ids with the vendor
-	// namespace (for example, "openai/gpt-6.1-sol"). Price that alias using
-	// the same verified profile as the unqualified model id.
-	if strings.HasPrefix(strings.ToLower(name), "openai/") {
-		name = name[len("openai/"):]
-	}
-	// Dated model snapshots use their family's published price.
-	if i := strings.LastIndex(name, "-20"); i > 0 && len(name[i+1:]) == 8 {
-		name = name[:i]
-	}
-	customOpenAI := provider == "custom" && strings.HasPrefix(strings.ToLower(name), "gpt")
-	if customOpenAI {
-		// Custom OpenAI-compatible connections can use the same verified OpenAI
-		// model rates when the upstream model ID clearly belongs to the GPT family.
+	// A custom upstream serving a GPT model, often listed as "openai/gpt-...",
+	// is estimated at OpenAI's published price. What it really charges is unknown.
+	custom := provider == "custom"
+	if name = strings.TrimPrefix(name, "openai/"); custom && strings.HasPrefix(name, "gpt") {
 		provider = "codex"
 	}
 	if provider != "codex" && provider != "claude" {
 		c.Note = "No verified provider price"
 		return c
 	}
+	// Dated model snapshots use their family's published price.
+	if i := strings.LastIndex(name, "-20"); i > 0 && len(name[i+1:]) == 8 {
+		name = name[:i]
+	}
 	p, ok := prices[name]
 	if !ok {
-		if customOpenAI {
-			c.Note = "No verified OpenAI model price"
-		} else {
-			c.Note = "No verified model price"
-		}
+		c.Note = "No verified model price"
 		return c
 	}
 	if t.Unclassified > 0 {
@@ -126,8 +116,8 @@ func estimateCost(provider, model, tier string, t Tokens) Cost {
 	c.Min = c.Input + c.Output + c.Reasoning + c.CacheRead + c.CacheWrite
 	c.Max = c.Min + float64(t.CacheWrite)*(p.writeMax-p.writeMin)/1e6*multiplier
 	c.Priced = true
-	if customOpenAI {
-		c.Note = "OpenAI price profile applied to custom provider model"
+	if custom {
+		c.Note = "Estimated at OpenAI's published price"
 	}
 	if t.CacheWrite > 0 {
 		c.Note = "Cache-write retention not reported; range uses published short/long retention prices"

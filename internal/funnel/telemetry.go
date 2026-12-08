@@ -164,6 +164,19 @@ func (d *diskState) reprice() bool {
 	return changed
 }
 
+// recordUsage adds a completed request to every usage aggregate.
+func (d *diskState) recordUsage(r RequestLog) {
+	if d.TrackingAt == nil {
+		t := r.At
+		d.TrackingAt = &t
+	}
+	for _, s := range d.usageSeries() {
+		s.add(r)
+	}
+	d.addKeyUsage(r.KeyID, *r.Tokens, *r.Cost)
+	d.pruneHourly()
+}
+
 func (d *diskState) addKeyUsage(keyID string, tokens Tokens, cost Cost) {
 	if d.KeyUsage == nil {
 		d.KeyUsage = map[string]UsageTotals{}
@@ -251,15 +264,7 @@ func (a *App) HandleUsage(_ context.Context, r sdkusage.Record) {
 		if len(d.Requests) > 10000 {
 			d.Requests = d.Requests[len(d.Requests)-10000:]
 		}
-		if d.TrackingAt == nil {
-			t := at
-			d.TrackingAt = &t
-		}
-		for _, s := range d.usageSeries() {
-			s.add(entry)
-		}
-		d.addKeyUsage(keyID, tokens, cost)
-		d.pruneHourly()
+		d.recordUsage(entry)
 		return nil
 	})
 }
@@ -277,18 +282,10 @@ func (a *App) logRequest(entry RequestLog) {
 		if len(d.Requests) > 10000 {
 			d.Requests = d.Requests[len(d.Requests)-10000:]
 		}
-		// Custom providers do not pass through the SDK usage callback, so their
-		// completed request logs must feed the same aggregates directly.
+		// Custom connections bypass the SDK, so their usage arrives here
+		// instead of through HandleUsage.
 		if entry.Tokens != nil && entry.Cost != nil {
-			if d.TrackingAt == nil {
-				t := entry.At
-				d.TrackingAt = &t
-			}
-			for _, s := range d.usageSeries() {
-				s.add(entry)
-			}
-			d.addKeyUsage(entry.KeyID, *entry.Tokens, *entry.Cost)
-			d.pruneHourly()
+			d.recordUsage(entry)
 		}
 		for k := range d.Usage {
 			if len(k) >= 10 && k[:10] < now().Add(-32*24*time.Hour).Format("2006-01-02") {

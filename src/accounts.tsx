@@ -385,7 +385,7 @@ export function planOf(provider: Provider, raw: string) {
     .replace(/[\s_-]+/g, "")
     .replace(/^default/, "")
     .replace(/^claude/, "");
-  const [name, multiplier] = plans[provider]?.[key] ?? ["", 1];
+  const [name, multiplier] = plans[provider][key] ?? ["", 1];
   return { name, multiplier, free: ["free", "freeworkspace"].includes(key) };
 }
 

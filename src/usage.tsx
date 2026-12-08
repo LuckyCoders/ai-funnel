@@ -11,7 +11,7 @@ import { timeUntil } from "./api.ts";
 import { ErrorMessage, ProviderIcon } from "./ui.tsx";
 import { AccountsTable, planOf, resetKinds } from "./accounts.tsx";
 import { PrivateText } from "./privacy.tsx";
-import { cn, compareQuotaLabels } from "@/lib/utils";
+import { compareQuotaLabels } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -111,66 +111,16 @@ export function UsageOverview({
                   ))}
                 </div>
               )}
-              {provider === "custom" ? (
-                <CustomAccountsTable connections={providerConnections} />
-              ) : (
-                <AccountsTable
-                  connections={providerConnections}
-                  onReset={onReset}
-                  onSignIn={(account) => onSignIn(account, provider)}
-                />
-              )}
+              <AccountsTable
+                connections={providerConnections}
+                onReset={onReset}
+                onSignIn={(account) => onSignIn(account, provider)}
+              />
             </section>
           );
         })}
       </div>
     </TooltipProvider>
-  );
-}
-
-function CustomAccountsTable({
-  connections,
-}: {
-  connections: PublicConnection[];
-}) {
-  const rows = connections.flatMap((connection) =>
-    connection.accounts.map((account) => ({ account, connection })),
-  );
-  if (!rows.length) {
-    return (
-      <p className="text-sm text-muted-foreground">
-        Add an API key account in the connection setup to see it here.
-      </p>
-    );
-  }
-  return (
-    <div className="min-w-0 overflow-hidden rounded-xl border">
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 px-4 py-2 text-xs font-medium text-muted-foreground">
-        <span>API key account</span>
-        <span>Status</span>
-      </div>
-      {rows.map(({ account, connection }) => (
-        <div
-          key={`${connection.id}/${account.id}`}
-          className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 border-t px-4 py-3 text-sm"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="min-w-0 truncate font-medium">{account.name}</span>
-            <span className="text-xs text-muted-foreground">API key</span>
-          </div>
-          <span
-            className={cn(
-              "text-xs",
-              account.status === "active"
-                ? "text-muted-foreground"
-                : "text-warning",
-            )}
-          >
-            {account.status === "active" ? "Active" : "Paused"}
-          </span>
-        </div>
-      ))}
-    </div>
   );
 }
 

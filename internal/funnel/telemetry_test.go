@@ -76,13 +76,12 @@ func TestUsageAccountingAndDeduplication(t *testing.T) {
 	if !ranged.Priced || ranged.Max <= ranged.Min {
 		t.Fatalf("write retention uncertainty lost: %+v", ranged)
 	}
-	customGPT := estimateCost("custom", "gpt-6.1-sol", "", Tokens{Input: 1000, Output: 100, Reasoning: 40, Total: 1100})
-	if !customGPT.Priced || customGPT.Note != "OpenAI price profile applied to custom provider model" {
-		t.Fatalf("custom GPT model was not priced with OpenAI rates: %+v", customGPT)
+	// A custom upstream's GPT model, often vendor-qualified, uses OpenAI's price.
+	if cost := estimateCost("custom", "openai/gpt-6.1-sol", "", Tokens{Input: 1000, Total: 1000}); !cost.Priced || cost.Model != "openai/gpt-6.1-sol" {
+		t.Fatalf("custom GPT model was not priced: %+v", cost)
 	}
-	customQualifiedGPT := estimateCost("custom", "openai/gpt-6.1-sol", "", Tokens{Input: 1000, Output: 100, Reasoning: 40, Total: 1100})
-	if !customQualifiedGPT.Priced || customQualifiedGPT.Model != "openai/gpt-6.1-sol" || customQualifiedGPT.Note != "OpenAI price profile applied to custom provider model" {
-		t.Fatalf("qualified custom GPT model was not priced with OpenAI rates: %+v", customQualifiedGPT)
+	if cost := estimateCost("custom", "llama", "", Tokens{Total: 100}); cost.Priced {
+		t.Fatal("unknown custom model presented as free")
 	}
 	unknown := estimateCost("codex", "unknown-model", "", Tokens{Total: 100})
 	if unknown.Priced {
@@ -134,65 +133,6 @@ func TestUnpricedRequestsArePricedOnRestart(t *testing.T) {
 			if totals.Requests != 1 || totals.Unpriced != 0 || math.Abs(totals.Cost.Min-.002) > 1e-9 {
 				t.Fatalf("%s totals after repricing: %+v", name, totals)
 			}
-		}
-	}
-}
-
-func TestCustomRequestLogFeedsUsageAggregates(t *testing.T) {
-	store, err := NewStore(t.TempDir(), "custom-usage-admin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := &App{store: store, core: core.NewManager(store, nil, nil)}
-	at := now()
-	tokens := Tokens{Input: 100, Output: 25, Total: 125}
-	cost := Cost{Min: .01, Max: .01, Input: .005, Output: .005, Priced: true, Model: "gpt-6.1-sol"}
-	a.logRequest(RequestLog{ID: "custom-request", At: at, Provider: "custom", KeyID: "key", Tokens: &tokens, Cost: &cost})
-
-	d := store.read()
-	for name, totals := range map[string]UsageTotals{
-		"daily":      d.Daily[at.Format("2006-01-02")+"|custom"].UsageTotals,
-		"hourly":     d.Hourly[at.Truncate(time.Hour).Format(time.RFC3339)+"|custom"].UsageTotals,
-		"key daily":  d.KeyDaily[at.Format("2006-01-02")+"|custom|key"].UsageTotals,
-		"key hourly": d.KeyHourly[at.Truncate(time.Hour).Format(time.RFC3339)+"|custom|key"].UsageTotals,
-		"key":        d.KeyUsage["key"],
-	} {
-		if totals.Requests != 1 || totals.Tokens.Total != 125 || math.Abs(totals.Cost.Min-.01) > 1e-10 {
-			t.Fatalf("%s totals: %+v", name, totals)
-		}
-	}
-}
-
-func TestCustomUsageBackfillIsIdempotent(t *testing.T) {
-	dir := t.TempDir()
-	store, err := NewStore(dir, "custom-backfill-admin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := now()
-	tokens := Tokens{Input: 100, Total: 100}
-	cost := Cost{Min: .02, Max: .02, Priced: true, Model: "gpt-6.1-sol"}
-	if err := store.change(func(d *diskState) error {
-		d.CustomUsageBackfilled = false
-		d.Daily = map[string]DailyUsage{}
-		d.Hourly = map[string]DailyUsage{}
-		d.KeyDaily = map[string]DailyUsage{}
-		d.KeyHourly = map[string]DailyUsage{}
-		d.KeyUsage = map[string]UsageTotals{}
-		d.TrackingAt = nil
-		d.Requests = []RequestLog{{ID: "retained-custom", At: at, Provider: "custom", KeyID: "key", Tokens: &tokens, Cost: &cost}}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		store, err = NewStore(dir, "custom-backfill-admin")
-		if err != nil {
-			t.Fatal(err)
-		}
-		d := store.read()
-		if d.Daily[at.Format("2006-01-02")+"|custom"].Requests != 1 || d.KeyUsage["key"].Requests != 1 {
-			t.Fatalf("custom usage was not backfilled once: daily=%+v key=%+v", d.Daily, d.KeyUsage["key"])
 		}
 	}
 }

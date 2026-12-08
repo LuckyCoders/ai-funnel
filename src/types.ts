@@ -1,20 +1,9 @@
-export type Provider = string;
+export type Provider = "codex" | "claude";
 export const providers: Provider[] = ["codex", "claude"];
-export const providerNames: Record<string, string> = new Proxy(
-  {
-    codex: "Codex",
-    claude: "Claude",
-    custom: "Custom provider",
-  } as Record<string, string>,
-  {
-    get(target, property: string) {
-      return target[property] || property;
-    },
-  },
-);
-export function providerLabel(provider: string) {
-  return providerNames[provider] || provider;
-}
+export const providerNames: Record<Provider, string> = {
+  codex: "Codex",
+  claude: "Claude",
+};
 export interface Quota {
   label: string;
   remaining: number | null;
@@ -56,7 +45,6 @@ export interface Account {
 export interface PublicConnection {
   id: string;
   provider: Provider;
-  kind?: "custom";
   name: string;
   enabled: boolean;
   accounts: Account[];
@@ -68,16 +56,6 @@ export interface PublicConnection {
   createdAt: string;
   hasApiKey: boolean;
   hasManagementAccess: boolean;
-  baseUrl?: string;
-  wireApi?: "responses" | "chat_completions";
-  providerId?: string;
-  openCodeProviderId?: string;
-  openCodePackage?: string;
-  modelName?: string;
-  modelContextWindow?: number;
-  modelOutputLimit?: number;
-  supportsStreaming?: boolean;
-  supportsNonStreaming?: boolean;
 }
 export interface Grant {
   connectionId: string;
@@ -184,5 +162,5 @@ export interface Routing {
 export interface Settings {
   autoUseResets: boolean;
   hasHubKey: boolean;
-  routing?: Record<string, Routing>;
+  routing?: Record<Provider, Routing>;
 }

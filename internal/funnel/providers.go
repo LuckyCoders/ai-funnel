@@ -63,20 +63,8 @@ type Snapshot struct {
 
 func (a *App) accountProviders() map[string]string {
 	providers := map[string]string{}
-	if a.core != nil {
-		for _, auth := range a.core.List() {
-			providers[auth.ID] = auth.Provider
-		}
-	}
-	if a.store != nil {
-		for _, conn := range a.store.read().Connections {
-			if !conn.isCustom() {
-				continue
-			}
-			for _, account := range customAccounts(conn) {
-				providers[account.ID] = "custom"
-			}
-		}
+	for _, auth := range a.core.List() {
+		providers[auth.ID] = auth.Provider
 	}
 	return providers
 }
@@ -118,34 +106,7 @@ func (a *App) providerModels(ctx context.Context, provider string, accountIDs []
 func str(v any) string { s, _ := v.(string); return s }
 func (a *App) publicConnection(conn Connection) gin.H {
 	if conn.isCustom() {
-		models := append([]string(nil), conn.Models...)
-		sort.Strings(models)
-		supportsStreaming, supportsNonStreaming := customCapabilities(conn)
-		return gin.H{
-			"id":                   conn.ID,
-			"provider":             conn.Provider,
-			"kind":                 customProviderKind,
-			"name":                 conn.Name,
-			"enabled":              conn.Enabled,
-			"createdAt":            conn.CreatedAt,
-			"accounts":             publicCustomAccounts(conn),
-			"archivedAccounts":     []Account{},
-			"models":               models,
-			"modelContextWindow":   conn.ModelContextWindow,
-			"supportsStreaming":    supportsStreaming,
-			"supportsNonStreaming": supportsNonStreaming,
-			"baseUrl":              conn.BaseURL,
-			"wireApi":              customWireAPI(conn.WireAPI),
-			"providerId":           conn.ProviderID,
-			"openCodeProviderId":   conn.OpenCodeProviderID,
-			"openCodePackage":      conn.OpenCodePackage,
-			"modelName":            conn.ModelName,
-			"syncedAt":             nil,
-			"error":                nil,
-			"hasApiKey":            conn.APIKey != "",
-			"hasManagementAccess":  true,
-			"modelOutputLimit":     conn.ModelOutputLimit,
-		}
+		return publicCustomConnection(conn)
 	}
 	accounts, archived := []Account{}, []Account{}
 	models, _, _ := a.providerModels(context.Background(), conn.Provider, nil)
@@ -363,10 +324,7 @@ func (a *App) refreshAccount(ctx context.Context, conn Connection, auth *core.Au
 }
 func allowedPath(p, path, method string) bool {
 	if p == "custom" {
-		if method == "GET" {
-			return path == "/v1/models"
-		}
-		return method == "POST" && (path == "/v1/responses" || path == "/v1/chat/completions")
+		return (method == "GET" && path == "/v1/models") || (method == "POST" && (path == "/v1/responses" || path == "/v1/chat/completions"))
 	}
 	if p != "codex" && p != "claude" {
 		return false
@@ -436,13 +394,7 @@ func (a *App) provider(c *gin.Context) {
 		return
 	}
 	if conn.isCustom() {
-		ctx := context.WithValue(c.Request.Context(), customAllowedModelsKey{}, grant.Models)
-		c.Request = c.Request.WithContext(ctx)
-		accountID := ""
-		if len(grant.AccountIDs) > 0 {
-			accountID = grant.AccountIDs[0]
-		}
-		a.customProvider(c, conn, keyID, accountID, model, path, body)
+		a.customProvider(c, conn, grant, keyID, model, path, body)
 		return
 	}
 	if provider == "claude" {
@@ -564,52 +516,32 @@ func (a *App) authorizeProvider(provider, id, value, model string, reserve bool,
 			message = "This key does not allow the provider or model."
 			return fmt.Errorf("denied")
 		}
-		if conn.isCustom() && model != "" && len(conn.Models) > 0 && !contains(conn.Models, model) {
-			status = 403
-			message = "This model is not available on this connection."
-			return fmt.Errorf("denied")
-		}
-		for _, account := range grant.AccountIDs {
-			if authProviders[account] != provider {
+		if conn.isCustom() {
+			if model != "" && !contains(conn.Models, model) {
+				status = 403
+				message = "This model is not available on this connection."
+				return fmt.Errorf("denied")
+			}
+			account := pickCustomAccount(conn, grant.AccountIDs)
+			if account == nil {
 				status = 503
 				message = "Assigned account unavailable."
 				return fmt.Errorf("denied")
 			}
-		}
-		if conn.isCustom() {
-			accounts := customAccounts(conn)
-			var selected *CustomAccount
-			for i := range accounts {
-				account := &accounts[i]
-				if !account.Enabled || (grant.AccountIDs != nil && !contains(grant.AccountIDs, account.ID)) {
-					continue
-				}
-				if selected == nil ||
-					(selected.LastUsedAt != nil && (account.LastUsedAt == nil || account.LastUsedAt.Before(*selected.LastUsedAt))) ||
-					(selected.LastUsedAt == nil && account.LastUsedAt == nil && account.ID > selected.ID) {
-					selected = account
-				}
-			}
-			if selected == nil {
-				status = 503
-				message = "No enabled custom account is available."
-				return fmt.Errorf("denied")
-			}
-			conn.APIKey = selected.APIKey
-			conn.CustomAccounts = accounts
-			grant.AccountIDs = []string{selected.ID}
 			if reserve {
-				stored := d.Connections[id]
-				stored.CustomAccounts = customAccounts(stored)
-				for i := range stored.CustomAccounts {
-					if stored.CustomAccounts[i].ID == selected.ID {
-						t := now()
-						stored.CustomAccounts[i].LastUsedAt = &t
-						stored.APIKey = selected.APIKey
-						break
-					}
+				// account points into the stored connection, so this rotates the pool.
+				t := now()
+				account.LastUsedAt = &t
+			}
+			// Hand the caller only the account this request uses.
+			conn.CustomAccounts, grant.AccountIDs = []CustomAccount{*account}, []string{account.ID}
+		} else {
+			for _, account := range grant.AccountIDs {
+				if authProviders[account] != provider {
+					status = 503
+					message = "Assigned account unavailable."
+					return fmt.Errorf("denied")
 				}
-				d.Connections[id] = stored
 			}
 		}
 		if k.DailyLimit != nil && d.Usage[usageID(k.ID)] >= *k.DailyLimit {

@@ -1,243 +1,154 @@
 package funnel
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	core "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
-func TestCustomConnectionValidation(t *testing.T) {
-	conn, err := newCustomConnection(
-		"OpenAI-compatible provider",
-		"example",
-		"tokenrouter_compatible",
-		"@ai-sdk/openai",
-		"https://api.example.com/v1/",
-		"sk-custom-secret",
-		"responses",
-		[]string{"gpt-4.1", "gpt-4.1"},
-		"GPT-4.1",
-		128000,
-		32768,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !conn.isCustom() || conn.Provider != "custom" || conn.WireAPI != customWireResponses {
-		t.Fatalf("unexpected custom connection: %+v", conn)
-	}
-	if conn.BaseURL != "https://api.example.com/v1" || conn.ProviderID != "example" || conn.OpenCodeProviderID != "tokenrouter_compatible" || conn.ModelName != "GPT-4.1" || len(conn.Models) != 1 || len(conn.CustomAccounts) != 1 || conn.ModelContextWindow != 128000 || conn.ModelOutputLimit != 32768 {
-		t.Fatalf("custom connection was not normalized: %+v", conn)
-	}
-	for _, test := range []struct {
-		name string
-		base string
-		key  string
-	}{
-		{"missing base URL", "", "secret"},
-		{"credentials in URL", "https://user:pass@example.test/v1", "secret"},
-		{"missing key", "https://example.test/v1", ""},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			models := []string{"gpt-4.1"}
-			if _, err := newCustomConnection("Custom", "example", "tokenrouter_compatible", "@ai-sdk/openai", test.base, test.key, "responses", models, "", 0, 0); err == nil {
-				t.Fatal("invalid custom connection was accepted")
-			}
-		})
-	}
-	if _, err := newCustomConnection("Discoverable", "example", "tokenrouter_compatible", "@ai-sdk/openai", "https://example.test/v1", "secret", "responses", nil, "", 0, 0); err != nil {
-		t.Fatalf("empty model catalog should be discoverable: %v", err)
-	}
-	autoNamed, err := newCustomConnection("", "", "", "", "https://api.example.com/v1", "secret", "", nil, "", 0, 0)
-	if err != nil || autoNamed.Name != "api.example.com" || autoNamed.ProviderID != "openai" || autoNamed.OpenCodeProviderID != "openai_compatible" || autoNamed.WireAPI != customWireResponses {
-		t.Fatalf("optional custom settings were not defaulted: %+v %v", autoNamed, err)
-	}
-}
-
-func TestCustomCapabilitiesDefaultAndOverrides(t *testing.T) {
-	streaming, nonStreaming := customCapabilities(Connection{})
-	if !streaming || !nonStreaming {
-		t.Fatalf("legacy custom connection lost permissive defaults: streaming=%v nonStreaming=%v", streaming, nonStreaming)
-	}
-	streaming, nonStreaming = customCapabilities(Connection{SupportsStreaming: true, SupportsNonStreaming: false})
-	if !streaming || nonStreaming {
-		t.Fatalf("custom capability override was not preserved: streaming=%v nonStreaming=%v", streaming, nonStreaming)
-	}
-	streaming, nonStreaming = customCapabilities(Connection{SupportsStreaming: false, SupportsNonStreaming: true})
-	if streaming || !nonStreaming {
-		t.Fatalf("custom capability override was not preserved: streaming=%v nonStreaming=%v", streaming, nonStreaming)
-	}
-}
-
-func TestCustomConnectionCreationDiscoversModels(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
-			t.Fatalf("unexpected discovery request: %s %s", r.Method, r.URL.Path)
+func TestCustomConnection(t *testing.T) {
+	// The upstream records the key of every request and answers Responses calls.
+	var keys []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		usage := `"usage":{"input_tokens":1200,"input_tokens_details":{"cached_tokens":200},"output_tokens":300,"output_tokens_details":{"reasoning_tokens":100},"total_tokens":1500}`
+		switch body, _ := io.ReadAll(r.Body); {
+		case r.URL.Path == "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-6.1-sol"},{"id":"llama"}]}`))
+		case r.URL.Path != "/v1/responses":
+			t.Errorf("unexpected upstream path %s", r.URL.Path)
+		case strings.Contains(string(body), `"stream":true`):
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-6.1-sol\"," + usage + "}}\n\n"))
+		default:
+			_, _ = w.Write([]byte(`{"id":"resp_1","model":"gpt-6.1-sol",` + usage + `}`))
 		}
-		if r.Header.Get("Authorization") != "Bearer sk-upstream-secret" {
-			t.Fatalf("upstream key was not forwarded: %q", r.Header.Get("Authorization"))
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4.1"},{"id":"o4-mini"}]}`))
 	}))
-	defer server.Close()
-
-	store, err := NewStore(t.TempDir(), "custom-create-dashboard-key")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := &App{store: store}
-	gin.SetMode(gin.TestMode)
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/api/connections", strings.NewReader(`{"provider":"custom","baseUrl":"`+server.URL+`/v1","apiKey":"sk-upstream-secret"}`))
-	c.Request.Header.Set("Authorization", "Bearer "+store.Admin)
-	a.dashboard(c)
-
-	if recorder.Code != http.StatusCreated {
-		t.Fatalf("unexpected create response: %d %s", recorder.Code, recorder.Body.String())
-	}
-	connections := store.read().Connections
-	if len(connections) != 1 {
-		t.Fatalf("expected one custom connection, got %d", len(connections))
-	}
-	for _, conn := range connections {
-		if conn.Name != "127.0.0.1" || conn.ProviderID != "openai" || conn.OpenCodeProviderID != "openai_compatible" || conn.WireAPI != customWireResponses {
-			t.Fatalf("custom defaults were not applied: %+v", conn)
-		}
-		if strings.Join(conn.Models, ",") != "gpt-4.1,o4-mini" {
-			t.Fatalf("discovered model catalog was not saved: %+v", conn.Models)
-		}
-	}
-}
-
-func TestCustomModelsAndResponsesProxy(t *testing.T) {
-	var gotAuth string
-	var gotPath string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
-		gotPath = r.URL.Path
-		if r.Method != http.MethodPost {
-			t.Fatalf("upstream method = %s", r.Method)
-		}
-		body, _ := io.ReadAll(r.Body)
-		var request map[string]any
-		if json.Unmarshal(body, &request) != nil || request["model"] != "gpt-4.1" {
-			t.Fatalf("unexpected upstream request: %s", body)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"resp_1","model":"gpt-4.1","status":"completed","output":[],"usage":{"input_tokens":12,"output_tokens":8,"total_tokens":20}}`))
-	}))
-	defer server.Close()
+	defer upstream.Close()
 
 	store, err := NewStore(t.TempDir(), "custom-test-dashboard-key")
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := Connection{ID: "custom-example", Provider: "custom", Kind: customProviderKind, Name: "Example provider", Enabled: true, BaseURL: server.URL + "/v1", APIKey: "sk-upstream-secret", WireAPI: customWireResponses, Models: []string{"gpt-4.1"}}
-	if err := store.change(func(d *diskState) error {
-		d.Connections[conn.ID] = conn
-		d.Keys["client"] = Key{
-			ID:      "client",
-			Hash:    digest("sk-client"),
-			Enabled: true,
-			Grants:  []Grant{{ConnectionID: conn.ID, Models: []string{"gpt-4.1"}}},
+	a := &App{store: store, core: core.NewManager(store, nil, nil)}
+	gin.SetMode(gin.TestMode)
+	call := func(method, path, token, body string) (int, string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(method, path, strings.NewReader(body))
+		c.Request.Header.Set("Authorization", "Bearer "+token)
+		if strings.HasPrefix(path, "/api/") {
+			a.dashboard(c)
+		} else {
+			a.provider(c)
 		}
+		return w.Code, w.Body.String()
+	}
+	var conn struct {
+		ID       string
+		Models   []string
+		Accounts []struct{ ID string }
+	}
+	dashboard := func(method, path, body string, want int) {
+		t.Helper()
+		status, response := call(method, "/api/"+path, store.Admin, body)
+		if status != want || strings.Contains(response, "sk-up") {
+			t.Fatalf("%s %s = %d %s", method, path, status, response)
+		}
+		_ = json.Unmarshal([]byte(response), &conn)
+	}
+
+	// Creating a connection reads the upstream catalog and never returns the key.
+	dashboard("POST", "connections", `{"provider":"custom","baseUrl":"`+upstream.URL+`/v1/","apiKey":"sk-up-a"}`, 201)
+	if strings.Join(conn.Models, ",") != "gpt-6.1-sol,llama" || len(conn.Accounts) != 1 {
+		t.Fatalf("created connection: %+v", conn)
+	}
+	first := conn.Accounts[0].ID
+	dashboard("POST", "connections/"+conn.ID+"/accounts", `{"name":"Second","apiKey":"sk-up-b"}`, 200)
+	if err := store.change(func(d *diskState) error {
+		d.Keys["client"] = Key{ID: "client", Hash: digest("sk-client"), Enabled: true, Grants: []Grant{{ConnectionID: conn.ID, Models: []string{"gpt-6.1-sol"}}}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	state, err := os.ReadFile(filepath.Join(store.dir, "state.enc"))
-	if err != nil || strings.Contains(string(state), conn.APIKey) {
-		t.Fatalf("custom API key was not encrypted: %v", err)
-	}
 
-	gin.SetMode(gin.TestMode)
-	a := &App{store: store}
-	if _, _, _, status, message := a.authorizeProvider("custom", conn.ID, "sk-client", "gpt-4.1", false, nil); status != http.StatusOK {
-		t.Fatalf("custom grant was rejected: %d %s", status, message)
+	// Requests pass through unchanged, rotate through the keys and record usage.
+	keys = nil
+	base := "/providers/custom/" + conn.ID + "/v1/"
+	if status, body := call("POST", base+"responses", "sk-client", `{"model":"gpt-6.1-sol","input":"hi"}`); status != 200 || !strings.Contains(body, `"resp_1"`) {
+		t.Fatalf("response: %d %s", status, body)
 	}
-	if _, _, _, status, _ := a.authorizeProvider("custom", conn.ID, "sk-client", "other", false, nil); status != http.StatusForbidden {
-		t.Fatalf("connection model allowlist was bypassed: %d", status)
+	if status, body := call("POST", base+"responses", "sk-client", `{"model":"gpt-6.1-sol","stream":true}`); status != 200 || !strings.Contains(body, "response.completed") {
+		t.Fatalf("stream: %d %s", status, body)
 	}
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/providers/custom/custom-example/v1/responses", strings.NewReader(`{"model":"gpt-4.1","input":"hi"}`))
-	c.Request.Header.Set("Authorization", "Bearer sk-client")
-	a.provider(c)
-
-	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"resp_1"`) {
-		t.Fatalf("unexpected proxy response: %d %s", recorder.Code, recorder.Body.String())
+	if len(keys) != 2 || keys[0] == keys[1] {
+		t.Fatalf("upstream keys did not rotate: %v", keys)
 	}
-	if gotAuth != "Bearer sk-upstream-secret" || gotPath != "/v1/responses" {
-		t.Fatalf("upstream auth/path mismatch: %q %q", gotAuth, gotPath)
+	d := store.read()
+	if len(d.Requests) != 2 || d.Requests[1].Transport != "SSE" || d.Requests[0].AccountName == "" || d.KeyUsage["client"].Requests != 2 {
+		t.Fatalf("requests: %+v, key usage: %+v", d.Requests, d.KeyUsage["client"])
 	}
-	requests := store.read().Requests
-	if len(requests) != 1 || requests[0].AccountID == "" || requests[0].Tokens == nil || requests[0].Tokens.Total != 20 {
-		t.Fatalf("custom usage was not recorded: %+v", requests)
-	}
-
-	modelsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer sk-upstream-secret" {
-			t.Fatalf("unexpected models request: %s %s", r.URL.Path, r.Header.Get("Authorization"))
+	for _, r := range d.Requests {
+		// Cached input and reasoning output are subsets, not extra tokens.
+		if r.Tokens == nil || *r.Tokens != (Tokens{Input: 1000, CacheRead: 200, Output: 200, Reasoning: 100, Total: 1500}) || !r.Cost.Priced {
+			t.Fatalf("usage: %+v %+v", r.Tokens, r.Cost)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4.1"},{"id":"other"}]}`))
-	}))
-	defer modelsServer.Close()
-	models, err := (&App{}).customModels(context.Background(), Connection{BaseURL: modelsServer.URL + "/v1", APIKey: "sk-upstream-secret"})
-	if err != nil || strings.Join(models, ",") != "gpt-4.1,other" {
-		t.Fatalf("model discovery failed: %v %v", err, models)
+	}
+
+	// The key's grant and the connection's API limit what a client may call.
+	for name, request := range map[string][2]string{
+		"model outside the grant":   {base + "responses", `{"model":"llama"}`},
+		"model outside the catalog": {base + "responses", `{"model":"other"}`},
+		"other API":                 {base + "chat/completions", `{"model":"gpt-6.1-sol"}`},
+	} {
+		if status, body := call("POST", request[0], "sk-client", request[1]); status != 403 && status != 404 {
+			t.Fatalf("%s was served: %d %s", name, status, body)
+		}
+	}
+	if status, body := call("GET", base+"models", "sk-client", ""); status != 200 || strings.Contains(body, "llama") {
+		t.Fatalf("model list ignores the grant: %d %s", status, body)
+	}
+
+	// A removed key is never sent upstream again, and a paused pool serves nothing.
+	keys = nil
+	dashboard("DELETE", "connections/"+conn.ID+"/accounts/"+first, "", 200)
+	dashboard("POST", "connections/"+conn.ID+"/sync", "", 200)
+	call("POST", base+"responses", "sk-client", `{"model":"gpt-6.1-sol"}`)
+	if strings.Join(keys, ",") != "sk-up-b,sk-up-b" {
+		t.Fatalf("upstream keys after removal: %v", keys)
+	}
+	dashboard("DELETE", "connections/"+conn.ID+"/accounts/"+conn.Accounts[0].ID, "", 400)
+	dashboard("PATCH", "connections/"+conn.ID+"/accounts/"+conn.Accounts[0].ID, `{"enabled":false}`, 200)
+	if status, _ := call("POST", base+"responses", "sk-client", `{"model":"gpt-6.1-sol"}`); status != 503 {
+		t.Fatalf("paused pool served a request: %d", status)
 	}
 }
 
-func TestCustomAccountPoolSelectsAndPinsUpstreamKey(t *testing.T) {
-	store, err := NewStore(t.TempDir(), "custom-accounts-dashboard-key")
-	if err != nil {
-		t.Fatal(err)
+func TestCustomSettings(t *testing.T) {
+	fresh := Connection{SupportsStreaming: true, SupportsNonStreaming: true}
+	text := func(s string) *string { return &s }
+	conn := fresh
+	if err := (customSettings{BaseURL: text(" https://api.example.com/v1/ ")}).apply(&conn); err != nil || conn.BaseURL != "https://api.example.com/v1" || conn.Name != "api.example.com" || conn.WireAPI != customWireResponses {
+		t.Fatalf("defaults: %+v %v", conn, err)
 	}
-	conn := Connection{
-		ID: "custom-accounts", Provider: "custom", Kind: customProviderKind,
-		Name: "Accounts", Enabled: true, BaseURL: "https://example.test/v1",
-		APIKey: "key-a", WireAPI: customWireResponses, Models: []string{"gpt-4.1"},
-		CustomAccounts: []CustomAccount{
-			{ID: "custom-account-a", Name: "A", APIKey: "key-a", Enabled: true},
-			{ID: "custom-account-b", Name: "B", APIKey: "key-b", Enabled: true},
-		},
-	}
-	if err := store.change(func(d *diskState) error {
-		d.Connections[conn.ID] = conn
-		d.Keys["client"] = Key{ID: "client", Hash: digest("sk-client"), Enabled: true, Grants: []Grant{{ConnectionID: conn.ID}}}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	a := &App{store: store}
-	selected, grant, _, status, message := a.authorizeProvider("custom", conn.ID, "sk-client", "gpt-4.1", false, nil)
-	if status != http.StatusOK {
-		t.Fatalf("custom account pool was rejected: %d %s", status, message)
-	}
-	if selected.APIKey != "key-b" || len(grant.AccountIDs) != 1 || grant.AccountIDs[0] != "custom-account-b" {
-		t.Fatalf("unexpected selected custom account: key=%q grant=%+v", selected.APIKey, grant)
-	}
-	if err := store.change(func(d *diskState) error {
-		key := d.Keys["client"]
-		key.Grants[0].AccountIDs = []string{"custom-account-a"}
-		d.Keys["client"] = key
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	selected, grant, _, status, message = a.authorizeProvider("custom", conn.ID, "sk-client", "gpt-4.1", false, nil)
-	if status != http.StatusOK || selected.APIKey != "key-a" || len(grant.AccountIDs) != 1 || grant.AccountIDs[0] != "custom-account-a" {
-		t.Fatalf("explicit custom account was not pinned: %d %s key=%q grant=%+v", status, message, selected.APIKey, grant)
+	off := false
+	for name, settings := range map[string]customSettings{
+		"missing URL":        {},
+		"credentials in URL": {BaseURL: text("https://user:pass@example.com/v1")},
+		"unknown API":        {BaseURL: text("https://example.com"), WireAPI: text("soap")},
+		"no request mode":    {BaseURL: text("https://example.com"), SupportsStreaming: &off, SupportsNonStreaming: &off},
+		"provider ID":        {BaseURL: text("https://example.com"), ProviderID: text("has space")},
+	} {
+		conn := fresh
+		if settings.apply(&conn) == nil {
+			t.Errorf("%s was accepted", name)
+		}
 	}
 }
