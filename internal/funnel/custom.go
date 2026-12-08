@@ -458,7 +458,6 @@ func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID
 		c.JSON(200, gin.H{"object": "list", "data": data})
 		return
 	}
-	entry.AccountID, entry.AccountName, entry.Plan = account.ID, account.Name, "Upstream key"
 	if (path == "/v1/responses") != (conn.WireAPI == customWireResponses) {
 		fail(c, 404, "This connection does not serve that API.")
 		return
@@ -486,6 +485,8 @@ func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID
 	if accept := c.GetHeader("Accept"); accept != "" {
 		request.Header.Set("Accept", accept)
 	}
+	// Only a request sent upstream is attributed to a key, even if sending fails.
+	entry.AccountID, entry.AccountName, entry.Plan = account.ID, account.Name, "Upstream key"
 	response, err := customHTTP.Do(request)
 	if err != nil {
 		entry.ErrorCode = "custom_upstream_transport"

@@ -103,15 +103,18 @@ func TestCustomConnection(t *testing.T) {
 	}
 
 	// The key's grant and the connection's API limit what a client may call.
-	for name, request := range map[string][2]string{
-		"model outside the grant":   {base + "responses", `{"model":"llama"}`},
-		"model outside the catalog": {base + "responses", `{"model":"other"}`},
-		"other API":                 {base + "chat/completions", `{"model":"gpt-6.1-sol"}`},
+	for name, request := range map[string]struct {
+		path, body string
+		status     int
+	}{
+		"model outside the grant":   {"responses", `{"model":"llama"}`, 403},
+		"model outside the catalog": {"responses", `{"model":"other"}`, 403},
+		"other API":                 {"chat/completions", `{"model":"gpt-6.1-sol"}`, 404},
 		// Go reads the last of these; an upstream may read the first.
-		"second model field": {base + "responses", `{"model":"llama","Model":"gpt-6.1-sol"}`},
+		"second model field": {"responses", `{"model":"llama","Model":"gpt-6.1-sol"}`, 400},
 	} {
-		if status, body := call("POST", request[0], "sk-client", request[1]); status < 400 {
-			t.Fatalf("%s was served: %d %s", name, status, body)
+		if status, body := call("POST", base+request.path, "sk-client", request.body); status != request.status {
+			t.Fatalf("%s: %d %s", name, status, body)
 		}
 	}
 	if status, body := call("GET", base+"models", "sk-client", ""); status != 200 || strings.Contains(body, "llama") {
