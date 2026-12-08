@@ -227,19 +227,20 @@ func (a *App) createCustomConnection(c *gin.Context, settings customSettings, ap
 			return
 		}
 	}
+	public := publicCustomConnection(conn)
 	if a.save(c, func(d *diskState) error { d.Connections[conn.ID] = conn; return nil }) {
-		c.JSON(201, publicCustomConnection(conn))
+		c.JSON(201, public)
 	}
 }
 
 // changeCustomConnection edits the stored connection, so a concurrent edit or
 // request cannot be overwritten by a stale copy.
 func (a *App) changeCustomConnection(c *gin.Context, id string, fn func(*Connection) error) {
-	var conn Connection
+	var public gin.H
 	status := 400
 	err := a.store.change(func(d *diskState) error {
-		var ok bool
-		if conn, ok = d.Connections[id]; !ok {
+		conn, ok := d.Connections[id]
+		if !ok {
 			status = 404
 			return fmt.Errorf("Connection not found.")
 		}
@@ -247,6 +248,8 @@ func (a *App) changeCustomConnection(c *gin.Context, id string, fn func(*Connect
 			return err
 		}
 		d.Connections[id] = conn
+		// Built here: once the store unlocks, requests change the stored accounts.
+		public = publicCustomConnection(conn)
 		status = 500
 		return nil
 	})
@@ -258,7 +261,7 @@ func (a *App) changeCustomConnection(c *gin.Context, id string, fn func(*Connect
 		}
 		return
 	}
-	c.JSON(200, publicCustomConnection(conn))
+	c.JSON(200, public)
 }
 
 // customRoute serves the dashboard routes below /connections/<id> that differ
@@ -390,7 +393,7 @@ func readCustomUsage(body []byte, stream bool) (model, tier string, tokens *Toke
 			input, output := max(u.Input, u.Prompt), max(u.Output, u.Completion)
 			cached, reasoning := max(u.InputDetails.Cached, u.PromptDetails.Cached), max(u.OutputDetails.Reasoning, u.CompletionDetails.Reasoning)
 			// OpenAI counts cached input inside input and reasoning inside output.
-			tokens = &Tokens{Input: max(0, input-cached), CacheRead: cached, Output: max(0, output-reasoning), Reasoning: reasoning, Total: max(u.Total, input+output)}
+			tokens = &Tokens{Input: max(0, input-cached), CacheRead: cached, Output: max(0, output-reasoning), Reasoning: reasoning, Unclassified: max(0, u.Total-input-output), Total: max(u.Total, input+output)}
 		}
 	}
 	if !stream {
@@ -405,12 +408,42 @@ func readCustomUsage(body []byte, stream bool) (model, tier string, tokens *Toke
 	return
 }
 
+// plainPolicyFields reports whether a request body names its model and stream
+// mode exactly once each at most, in lower case. Go matches JSON keys without
+// regard to case and keeps the last duplicate; an upstream may read another
+// one, which would let a request pass the key's model limit and use a
+// different model.
+func plainPolicyFields(body []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if start, _ := decoder.Token(); start != json.Delim('{') {
+		return false
+	}
+	seen := map[string]bool{}
+	for decoder.More() {
+		key, _ := decoder.Token()
+		name, _ := key.(string)
+		for _, field := range []string{"model", "stream"} {
+			if strings.EqualFold(name, field) {
+				if name != field || seen[field] {
+					return false
+				}
+				seen[field] = true
+			}
+		}
+		var value json.RawMessage
+		if decoder.Decode(&value) != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // customProvider serves an authorized client request. authorizeProvider has
 // already narrowed conn.CustomAccounts to the account it picked.
 func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID, model, path string, body []byte) {
 	account := conn.CustomAccounts[0]
 	started := time.Now()
-	entry := RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID, AccountID: account.ID, AccountName: account.Name, Plan: "Upstream key", Model: model, Provider: conn.Provider, Transport: "HTTP"}
+	entry := RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID, Model: model, Provider: conn.Provider, Transport: "HTTP"}
 	defer func() {
 		entry.Status, entry.DurationMs = c.Writer.Status(), time.Since(started).Milliseconds()
 		a.logRequest(entry)
@@ -425,6 +458,7 @@ func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID
 		c.JSON(200, gin.H{"object": "list", "data": data})
 		return
 	}
+	entry.AccountID, entry.AccountName, entry.Plan = account.ID, account.Name, "Upstream key"
 	if (path == "/v1/responses") != (conn.WireAPI == customWireResponses) {
 		fail(c, 404, "This connection does not serve that API.")
 		return
@@ -491,5 +525,10 @@ func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID
 	if tokens != nil {
 		cost := estimateCost(conn.Provider, cmp.Or(responseModel, model), tier, *tokens)
 		entry.Tokens, entry.Cost = tokens, &cost
+	} else if response.StatusCode < 300 {
+		// Chat Completions streams report usage only when the client asks for
+		// it. Count the request as unpriced rather than leave it out of the
+		// totals. No model is set, so a restart cannot price it at zero.
+		entry.Tokens, entry.Cost = &Tokens{}, &Cost{Note: "The upstream reported no token usage"}
 	}
 }

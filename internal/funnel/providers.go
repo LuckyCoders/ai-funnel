@@ -380,6 +380,10 @@ func (a *App) provider(c *gin.Context) {
 			return
 		}
 		model = b.Model
+		if provider == "custom" && !plainPolicyFields(body) {
+			fail(c, 400, "Supply the model and stream fields once each, in lower case.")
+			return
+		}
 	}
 	conn, grant, keyID, status, message := a.authorizeProvider(provider, id, value, model, !isWS, nil)
 	if status != 200 {
@@ -528,7 +532,8 @@ func (a *App) authorizeProvider(provider, id, value, model string, reserve bool,
 				message = "Assigned account unavailable."
 				return fmt.Errorf("denied")
 			}
-			if reserve {
+			// Listing models names no model and is answered without the upstream.
+			if reserve && model != "" {
 				// account points into the stored connection, so this rotates the pool.
 				t := now()
 				account.LastUsedAt = &t

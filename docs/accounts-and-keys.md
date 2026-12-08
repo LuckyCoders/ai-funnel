@@ -20,7 +20,7 @@ Gemini, Vertex AI, Grok and the other CLIProxyAPI providers appear under **Unsup
 
 **Manage → Upstream keys** adds, pauses and removes them. A connection always keeps at least one. Requests rotate through the active keys, and a client key can be limited to some of them. Upstream keys are stored only in the encrypted state and are never shown again. Custom providers have no quotas, sign-in or routing settings.
 
-Estimated cost uses OpenAI's published price when the model ID is a GPT model, including `openai/`-prefixed IDs. The service may charge something else. Other models are recorded as unpriced.
+Estimated cost uses OpenAI's published price when the model ID is a GPT model, including `openai/`-prefixed IDs. The service may charge something else. Other models are recorded as unpriced, and so is a request whose response reports no token usage. Chat Completions streams only report usage when the client sends `stream_options.include_usage`.
 
 ## Quotas
 

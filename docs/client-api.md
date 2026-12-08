@@ -24,7 +24,7 @@ Authenticate with `Authorization: Bearer <client key>` or `x-api-key: <client ke
 
 Codex WebSockets need `supports_websockets = true` in the Codex provider config. OpenAI-compatible clients on the `/v1` URL should keep WebSocket transport off.
 
-A custom provider serves one API, Responses or Chat Completions, plus `/models`. Requests and responses pass through unchanged, so there is no format translation and no retry on another key. See [adding a custom provider](accounts-and-keys.md#adding-a-custom-provider).
+A custom provider serves one API, Responses or Chat Completions, plus `/models`. Request and response bodies pass through unchanged, so there is no format translation and no retry on another key. Query strings and client headers other than `Accept` are not forwarded. A request that repeats its `model` or `stream` field, or spells one with capitals, is rejected. See [adding a custom provider](accounts-and-keys.md#adding-a-custom-provider).
 
 Every WebSocket turn rechecks the key, model, daily cap, account access, routing and subscription policy. If a key edit or routing change excludes the socket's pinned account, further turns are rejected. Reconnect to select an account under the updated policy.
 

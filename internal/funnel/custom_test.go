@@ -107,8 +107,10 @@ func TestCustomConnection(t *testing.T) {
 		"model outside the grant":   {base + "responses", `{"model":"llama"}`},
 		"model outside the catalog": {base + "responses", `{"model":"other"}`},
 		"other API":                 {base + "chat/completions", `{"model":"gpt-6.1-sol"}`},
+		// Go reads the last of these; an upstream may read the first.
+		"second model field": {base + "responses", `{"model":"llama","Model":"gpt-6.1-sol"}`},
 	} {
-		if status, body := call("POST", request[0], "sk-client", request[1]); status != 403 && status != 404 {
+		if status, body := call("POST", request[0], "sk-client", request[1]); status < 400 {
 			t.Fatalf("%s was served: %d %s", name, status, body)
 		}
 	}

@@ -369,8 +369,11 @@ export function KeyForm({
     clientKey?.expiresAt?.slice(0, 10) ?? "",
   );
   const [mode, setMode] = useState<"create" | "import">("create");
+  // A grant for a removed connection has no controls and would fail every save.
   const [grants, setGrants] = useState<Grant[]>(() =>
-    structuredClone(clientKey?.grants ?? []),
+    structuredClone(clientKey?.grants ?? []).filter((g) =>
+      connections.some((c) => c.id === g.connectionId),
+    ),
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

@@ -104,7 +104,7 @@ A custom connection's **Manage → Setup** tab shows its base URL, such as:
 https://funnel.example.com/providers/custom/custom-.../v1
 ```
 
-Point any OpenAI-compatible client at that URL with a client key. The service swaps in one of the connection's upstream keys and forwards the request unchanged to the upstream's `/responses` or `/chat/completions` endpoint, whichever API the connection is set to.
+Point any OpenAI-compatible client at that URL with a client key. The service swaps in one of the connection's upstream keys and forwards the request body unchanged to the upstream's `/responses` or `/chat/completions` endpoint, whichever API the connection is set to.
 
 The same tab generates a Codex `config.toml` for Responses connections and an OpenCode `opencode.json` for both:
 
