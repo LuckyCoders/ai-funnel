@@ -277,6 +277,19 @@ func (a *App) logRequest(entry RequestLog) {
 		if len(d.Requests) > 10000 {
 			d.Requests = d.Requests[len(d.Requests)-10000:]
 		}
+		// Custom providers do not pass through the SDK usage callback, so their
+		// completed request logs must feed the same aggregates directly.
+		if entry.Tokens != nil && entry.Cost != nil {
+			if d.TrackingAt == nil {
+				t := entry.At
+				d.TrackingAt = &t
+			}
+			for _, s := range d.usageSeries() {
+				s.add(entry)
+			}
+			d.addKeyUsage(entry.KeyID, *entry.Tokens, *entry.Cost)
+			d.pruneHourly()
+		}
 		for k := range d.Usage {
 			if len(k) >= 10 && k[:10] < now().Add(-32*24*time.Hour).Format("2006-01-02") {
 				delete(d.Usage, k)

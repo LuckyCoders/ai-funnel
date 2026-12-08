@@ -289,31 +289,81 @@ func (a *App) dashboard(c *gin.Context) {
 		return
 	}
 	if p == "connections" && m == "POST" {
-		var b Connection
+		var b struct {
+			Provider             string   `json:"provider"`
+			Kind                 string   `json:"kind"`
+			Name                 string   `json:"name"`
+			BaseURL              string   `json:"baseUrl"`
+			APIKey               string   `json:"apiKey"`
+			WireAPI              string   `json:"wireApi"`
+			ProviderID           string   `json:"providerId"`
+			OpenCodeProviderID   string   `json:"openCodeProviderId"`
+			OpenCodePackage      string   `json:"openCodePackage"`
+			Models               []string `json:"models"`
+			ModelName            string   `json:"modelName"`
+			ModelContextWindow   int      `json:"modelContextWindow"`
+			ModelOutputLimit     int      `json:"modelOutputLimit"`
+			SupportsStreaming    *bool    `json:"supportsStreaming"`
+			SupportsNonStreaming *bool    `json:"supportsNonStreaming"`
+		}
 		if !decode(c, &b) {
+			return
+		}
+		if b.Provider == "custom" || b.Kind == customProviderKind {
+			conn, err := newCustomConnection(b.Name, b.ProviderID, b.OpenCodeProviderID, b.OpenCodePackage, b.BaseURL, b.APIKey, b.WireAPI, b.Models, b.ModelName, b.ModelContextWindow, b.ModelOutputLimit)
+			if err != nil {
+				fail(c, 400, err.Error())
+				return
+			}
+			if b.SupportsStreaming != nil {
+				conn.SupportsStreaming = *b.SupportsStreaming
+			}
+			if b.SupportsNonStreaming != nil {
+				conn.SupportsNonStreaming = *b.SupportsNonStreaming
+			}
+			if !conn.SupportsStreaming && !conn.SupportsNonStreaming {
+				fail(c, 400, "Enable streaming or non-streaming responses.")
+				return
+			}
+			if len(conn.Models) == 0 {
+				models, err := a.customModels(c.Request.Context(), conn)
+				if err != nil {
+					fail(c, 502, "Custom provider model discovery failed.")
+					return
+				}
+				conn.Models = models
+			}
+			if !a.save(c, func(d *diskState) error {
+				if _, ok := d.Connections[conn.ID]; ok {
+					return fmt.Errorf("connection already exists")
+				}
+				d.Connections[conn.ID] = conn
+				return nil
+			}) {
+				return
+			}
+			c.JSON(201, a.publicConnection(conn))
 			return
 		}
 		if !contains([]string{"codex", "claude"}, b.Provider) || strings.TrimSpace(b.Name) == "" || len(b.Name) > 80 {
 			fail(c, 400, "Supply a provider and connection name.")
 			return
 		}
-		b.ID = b.Provider
-		b.Enabled = true
-		b.CreatedAt = now()
-		if existing, ok := a.store.read().Connections[b.ID]; ok {
+		conn := Connection{ID: b.Provider, Provider: b.Provider, Name: b.Name, Enabled: true, CreatedAt: now()}
+		if existing, ok := a.store.read().Connections[conn.ID]; ok {
 			c.JSON(200, a.publicConnection(existing))
 			return
 		}
 		if !a.save(c, func(d *diskState) error {
-			if _, ok := d.Connections[b.ID]; ok {
+			if _, ok := d.Connections[conn.ID]; ok {
 				return fmt.Errorf("pool already exists")
 			}
-			d.Connections[b.ID] = b
+			d.Connections[conn.ID] = conn
 			return nil
 		}) {
 			return
 		}
-		c.JSON(201, a.publicConnection(b))
+		c.JSON(201, a.publicConnection(conn))
 		return
 	}
 	parts := strings.Split(p, "/")
@@ -342,8 +392,101 @@ func (a *App) dashboard(c *gin.Context) {
 			fail(c, 404, "Connection not found.")
 			return
 		}
+		if conn.isCustom() && len(parts) == 3 && parts[2] == "accounts" && m == "POST" {
+			var b struct {
+				Name   string `json:"name"`
+				APIKey string `json:"apiKey"`
+			}
+			if !decode(c, &b) {
+				return
+			}
+			account, err := newCustomAccount(b.Name, b.APIKey)
+			if err != nil {
+				fail(c, 400, err.Error())
+				return
+			}
+			current := conn
+			current.CustomAccounts = customAccounts(current)
+			current.CustomAccounts = append(current.CustomAccounts, account)
+			if !a.save(c, func(d *diskState) error {
+				d.Connections[current.ID] = current
+				return nil
+			}) {
+				return
+			}
+			c.JSON(201, a.publicConnection(current))
+			return
+		}
+		if conn.isCustom() && len(parts) == 4 && parts[2] == "accounts" && (m == "PATCH" || m == "DELETE") {
+			current := conn
+			current.CustomAccounts = customAccounts(current)
+			index := -1
+			for i := range current.CustomAccounts {
+				if current.CustomAccounts[i].ID == parts[3] {
+					index = i
+					break
+				}
+			}
+			if index < 0 {
+				fail(c, 404, "Custom account not found.")
+				return
+			}
+			if m == "DELETE" {
+				if len(current.CustomAccounts) == 1 {
+					fail(c, 400, "Keep at least one custom API key on this connection.")
+					return
+				}
+				current.CustomAccounts = append(current.CustomAccounts[:index], current.CustomAccounts[index+1:]...)
+			} else {
+				var b struct {
+					Name    *string `json:"name"`
+					APIKey  *string `json:"apiKey"`
+					Enabled *bool   `json:"enabled"`
+				}
+				if !decode(c, &b) {
+					return
+				}
+				if b.Name == nil && b.APIKey == nil && b.Enabled == nil {
+					fail(c, 400, "Supply custom account settings.")
+					return
+				}
+				if b.Name != nil {
+					name, err := validateCustomAccountName(*b.Name)
+					if err != nil {
+						fail(c, 400, err.Error())
+						return
+					}
+					current.CustomAccounts[index].Name = name
+				}
+				if b.APIKey != nil {
+					key, err := validateCustomAPIKey(*b.APIKey)
+					if err != nil {
+						fail(c, 400, err.Error())
+						return
+					}
+					current.CustomAccounts[index].APIKey = key
+				}
+				if b.Enabled != nil {
+					current.CustomAccounts[index].Enabled = *b.Enabled
+				}
+			}
+			if !a.save(c, func(d *diskState) error {
+				d.Connections[current.ID] = current
+				return nil
+			}) {
+				return
+			}
+			c.JSON(200, a.publicConnection(current))
+			return
+		}
 		if len(parts) == 3 && parts[2] == "models" && m == "GET" {
-			models, _, err := a.providerModels(c.Request.Context(), conn.Provider, nil)
+			models := append([]string(nil), conn.Models...)
+			var err error
+			if !conn.isCustom() {
+				models, _, err = a.providerModels(c.Request.Context(), conn.Provider, nil)
+			} else if len(models) == 0 {
+				models, err = a.customModels(c.Request.Context(), conn)
+			}
 			if err != nil {
 				fail(c, 502, "Provider model catalog unavailable.")
 				return
@@ -356,15 +499,143 @@ func (a *App) dashboard(c *gin.Context) {
 			return
 		}
 		if len(parts) == 3 && parts[2] == "sync" && m == "POST" {
+			if conn.isCustom() {
+				updated, err := a.syncCustomConnection(c.Request.Context(), conn)
+				if err != nil {
+					fail(c, 502, "Custom provider model discovery failed.")
+					return
+				}
+				c.JSON(200, a.publicConnection(updated))
+				return
+			}
 			a.refresh(c.Request.Context(), conn)
 			c.JSON(200, a.publicConnection(conn))
 			return
 		}
 		if len(parts) == 2 && m == "PATCH" {
 			var b struct {
-				Enabled *bool `json:"enabled"`
+				Enabled              *bool     `json:"enabled"`
+				Name                 *string   `json:"name"`
+				BaseURL              *string   `json:"baseUrl"`
+				APIKey               *string   `json:"apiKey"`
+				WireAPI              *string   `json:"wireApi"`
+				ProviderID           *string   `json:"providerId"`
+				OpenCodeProviderID   *string   `json:"openCodeProviderId"`
+				OpenCodePackage      *string   `json:"openCodePackage"`
+				Models               *[]string `json:"models"`
+				ModelName            *string   `json:"modelName"`
+				ModelContextWindow   *int      `json:"modelContextWindow"`
+				ModelOutputLimit     *int      `json:"modelOutputLimit"`
+				SupportsStreaming    *bool     `json:"supportsStreaming"`
+				SupportsNonStreaming *bool     `json:"supportsNonStreaming"`
 			}
 			if !decode(c, &b) {
+				return
+			}
+			if conn.isCustom() {
+				current := conn
+				if b.Enabled != nil {
+					current.Enabled = *b.Enabled
+				}
+				if b.Name != nil {
+					current.Name = strings.TrimSpace(*b.Name)
+				}
+				if b.BaseURL != nil {
+					current.BaseURL = *b.BaseURL
+				}
+				if b.APIKey != nil && strings.TrimSpace(*b.APIKey) != "" {
+					key, err := validateCustomAPIKey(*b.APIKey)
+					if err != nil {
+						fail(c, 400, err.Error())
+						return
+					}
+					current.APIKey = key
+					current.CustomAccounts = customAccounts(current)
+					if len(current.CustomAccounts) > 0 {
+						current.CustomAccounts[0].APIKey = key
+					}
+				}
+				if b.WireAPI != nil {
+					current.WireAPI = *b.WireAPI
+				}
+				if b.ProviderID != nil {
+					current.ProviderID = *b.ProviderID
+				}
+				if b.OpenCodeProviderID != nil {
+					current.OpenCodeProviderID = *b.OpenCodeProviderID
+				}
+				if b.OpenCodePackage != nil {
+					current.OpenCodePackage = *b.OpenCodePackage
+				}
+				if b.Models != nil {
+					current.Models = *b.Models
+				}
+				if b.ModelName != nil {
+					current.ModelName = *b.ModelName
+				}
+				if b.ModelContextWindow != nil {
+					current.ModelContextWindow = *b.ModelContextWindow
+				}
+				if b.ModelOutputLimit != nil {
+					current.ModelOutputLimit = *b.ModelOutputLimit
+				}
+				streaming, nonStreaming := customCapabilities(current)
+				if b.SupportsStreaming != nil {
+					streaming = *b.SupportsStreaming
+				}
+				if b.SupportsNonStreaming != nil {
+					nonStreaming = *b.SupportsNonStreaming
+				}
+				if !streaming && !nonStreaming {
+					fail(c, 400, "Enable streaming or non-streaming responses.")
+					return
+				}
+				current.SupportsStreaming, current.SupportsNonStreaming = streaming, nonStreaming
+				if strings.TrimSpace(current.Name) == "" {
+					current.Name = defaultCustomName(current.BaseURL)
+				}
+				name, err := validateCustomName(current.Name)
+				if err != nil {
+					fail(c, 400, err.Error())
+					return
+				}
+				current.Name = name
+				providerID, err := validateCustomIdentifier(current.ProviderID, "provider ID", "openai")
+				if err != nil {
+					fail(c, 400, err.Error())
+					return
+				}
+				openCodeProviderID, err := validateCustomIdentifier(current.OpenCodeProviderID, "OpenCode provider ID", providerID+"_compatible")
+				if err != nil {
+					fail(c, 400, err.Error())
+					return
+				}
+				openCodePackage, err := validateCustomPackage(current.OpenCodePackage)
+				if err != nil {
+					fail(c, 400, err.Error())
+					return
+				}
+				modelName, contextWindow, outputLimit, err := validateCustomModelMetadata(current.ModelName, current.ModelContextWindow, current.ModelOutputLimit)
+				if err != nil {
+					fail(c, 400, err.Error())
+					return
+				}
+				base, key, models, window, err := validateCustomConnection(current.BaseURL, current.APIKey, current.WireAPI, current.Models, contextWindow)
+				if err != nil {
+					fail(c, 400, err.Error())
+					return
+				}
+				current.BaseURL, current.APIKey, current.Models, current.ModelContextWindow = base, key, models, window
+				current.WireAPI = customWireAPI(current.WireAPI)
+				current.ProviderID, current.OpenCodeProviderID, current.OpenCodePackage = providerID, openCodeProviderID, openCodePackage
+				current.ModelName, current.ModelOutputLimit = modelName, outputLimit
+				if !a.save(c, func(d *diskState) error {
+					d.Connections[current.ID] = current
+					return nil
+				}) {
+					return
+				}
+				c.JSON(200, a.publicConnection(current))
 				return
 			}
 			if b.Enabled == nil {

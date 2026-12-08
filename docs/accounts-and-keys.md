@@ -12,6 +12,14 @@ Imports go straight into the encrypted store and are usable without a restart. R
 
 Gemini, Vertex AI, Grok and the other CLIProxyAPI providers appear under **Unsupported** and cannot be connected.
 
+### Adding a custom connection
+
+Choose **Connections → Add custom provider** for an OpenAI-compatible upstream. Enter the base URL and upstream bearer key. The connection name, provider identifiers, OpenCode package, wire API, model list and model limits are optional advanced settings with OpenAI-compatible defaults. An empty model override automatically loads the complete catalog from the upstream `/models` endpoint. The upstream key is stored only in the encrypted state file; it is never returned by the dashboard state API.
+
+Custom connections have no subscription quota windows, but can contain multiple encrypted upstream API-key accounts. Add, pause, resume or remove them from the connection's **API keys** tab. Requests using the whole account pool rotate through enabled accounts; a client key can also be restricted to selected custom accounts. In **Advanced settings**, both streaming and non-streaming Responses are enabled by default; disable the mode the upstream does not support. Usage and request history record the account that actually handled each request.
+
+**Setup** provides generated Codex TOML and OpenCode JSON. Both are editable before copying, so client-specific options can be adjusted without changing the connection's forwarding policy.
+
 ## Quotas
 
 **Manage** on a connection opens two tabs. **Accounts** lists its accounts and lets you pause, resume or archive each one. **Setup** shows the base URL and client configuration. **Refresh** reads quotas from each provider, and background reads run every two minutes. Quotas the provider does not report stay unknown. A failed read keeps the previous value with its timestamp. The dashboard reloads cached metadata every 30 seconds.

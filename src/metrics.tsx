@@ -6,7 +6,6 @@ import { ArrowDown01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { Area, AreaChart, XAxis } from "recharts";
 import {
   providerNames,
-  providers,
   type DailyUsage,
   type Tokens,
   type Cost,
@@ -238,9 +237,7 @@ export function UsageMetrics({
   const [period, setPeriod] = useState<Period>("7d");
   const [selected, setSelected] = useState<Provider[]>([]);
   const hourCycle = useHourCycle();
-  const connected = providers.filter((p) =>
-    connections.some((c) => c.provider === p),
-  );
+  const connected = [...new Set(connections.map((c) => c.provider))];
   // No provider selected means no filter.
   const active = selected.filter((p) => connected.includes(p));
   const shown = (provider: string) =>

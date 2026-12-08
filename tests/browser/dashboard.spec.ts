@@ -38,7 +38,6 @@ test("dashboard authentication, provider setup, and direct sign-in", async ({
     "Kimi",
     "Devin",
     "Meta",
-    "OpenAI compatible",
   ]);
   await claude
     .getByRole("button", { name: "Add account", exact: true })

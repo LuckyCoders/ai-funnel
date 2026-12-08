@@ -341,6 +341,324 @@ export function ConnectionForm({
   );
 }
 
+export function CustomConnectionForm({
+  onClose,
+  onSaved,
+  connection,
+}: {
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+  connection?: PublicConnection;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [name, setName] = useState(connection?.name ?? "");
+  const [providerId, setProviderId] = useState(
+    connection?.providerId ?? "openai",
+  );
+  const [openCodeProviderId, setOpenCodeProviderId] = useState(
+    connection?.openCodeProviderId ?? "openai_compatible",
+  );
+  const [openCodePackage, setOpenCodePackage] = useState(
+    connection?.openCodePackage ?? "@ai-sdk/openai",
+  );
+  const [baseUrl, setBaseUrl] = useState(connection?.baseUrl ?? "");
+  const [wireApi, setWireApi] = useState<"responses" | "chat_completions">(
+    connection?.wireApi ?? "responses",
+  );
+  const [supportsStreaming, setSupportsStreaming] = useState(
+    connection?.supportsStreaming ?? true,
+  );
+  const [supportsNonStreaming, setSupportsNonStreaming] = useState(
+    connection?.supportsNonStreaming ?? true,
+  );
+  const [apiKey, setApiKey] = useState("");
+  const [models, setModels] = useState(connection?.models.join("\n") ?? "");
+  const [modelName, setModelName] = useState(connection?.modelName ?? "");
+  const [contextWindow, setContextWindow] = useState(
+    String(connection?.modelContextWindow || ""),
+  );
+  const [outputLimit, setOutputLimit] = useState(
+    String(connection?.modelOutputLimit || ""),
+  );
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const payload = {
+        ...(connection ? {} : { provider: "custom", kind: "custom" }),
+        name,
+        providerId,
+        openCodeProviderId,
+        openCodePackage,
+        baseUrl,
+        wireApi,
+        supportsStreaming,
+        supportsNonStreaming,
+        ...(connection ? (apiKey.trim() ? { apiKey } : {}) : { apiKey }),
+        models: models
+          .split(/[\n,]/)
+          .map((value) => value.trim())
+          .filter(Boolean),
+        modelName,
+        modelContextWindow: contextWindow ? Number(contextWindow) : 0,
+        modelOutputLimit: outputLimit ? Number(outputLimit) : 0,
+      };
+      await api(
+        connection ? `/connections/${connection.id}` : "/connections",
+        connection ? "PATCH" : "POST",
+        payload,
+      );
+      await onSaved();
+      onClose();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog
+      title={connection ? "Edit custom provider" : "Add custom provider"}
+      description="Connect an OpenAI-compatible upstream and expose it as a client connection."
+      onClose={onClose}
+      contentClassName="funnel-scrollbar"
+    >
+      <form onSubmit={submit} className="flex flex-col gap-6">
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="custom-name">Connection name</FieldLabel>
+            <Input
+              id="custom-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="OpenAI-compatible provider"
+              maxLength={80}
+              disabled={busy}
+            />
+            <FieldDescription>
+              Optional. Defaults to the upstream hostname.
+            </FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="custom-base-url">Upstream base URL</FieldLabel>
+            <Input
+              id="custom-base-url"
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder="https://api.openai.com/v1"
+              type="url"
+              required
+              disabled={busy}
+            />
+            <FieldDescription>
+              Required. The router discovers supported models from /models and
+              appends the selected wire API path.
+            </FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="custom-api-key">Upstream API key</FieldLabel>
+            <Input
+              id="custom-api-key"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              type="password"
+              autoComplete="new-password"
+              placeholder={
+                connection ? "Leave empty to keep current key" : "sk-..."
+              }
+              required={!connection}
+              disabled={busy}
+            />
+            <FieldDescription>
+              Required for a new connection. Stored only inside encrypted
+              application state and never shown in the dashboard state.
+            </FieldDescription>
+          </Field>
+          <details className="rounded-lg border border-border/60 px-4 py-3">
+            <summary className="cursor-pointer text-sm font-medium">
+              Advanced settings
+            </summary>
+            <div className="mt-4 flex flex-col gap-6">
+              <FieldGroup className="sm:flex-row">
+                <Field>
+                  <FieldLabel htmlFor="custom-provider-id">
+                    Codex provider ID
+                  </FieldLabel>
+                  <Input
+                    id="custom-provider-id"
+                    value={providerId}
+                    onChange={(e) => setProviderId(e.target.value)}
+                    placeholder="openai"
+                    disabled={busy}
+                  />
+                  <FieldDescription>Defaults to openai.</FieldDescription>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="custom-opencode-id">
+                    OpenCode provider ID
+                  </FieldLabel>
+                  <Input
+                    id="custom-opencode-id"
+                    value={openCodeProviderId}
+                    onChange={(e) => setOpenCodeProviderId(e.target.value)}
+                    placeholder="openai_compatible"
+                    disabled={busy}
+                  />
+                </Field>
+              </FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="custom-opencode-package">
+                  OpenCode npm package
+                </FieldLabel>
+                <Input
+                  id="custom-opencode-package"
+                  value={openCodePackage}
+                  onChange={(e) => setOpenCodePackage(e.target.value)}
+                  placeholder="@ai-sdk/openai"
+                  disabled={busy}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="custom-wire-api">Wire API</FieldLabel>
+                <select
+                  id="custom-wire-api"
+                  value={wireApi}
+                  onChange={(e) => setWireApi(e.target.value as typeof wireApi)}
+                  disabled={busy}
+                  className="border-input bg-background h-9 rounded-md border px-3 text-sm"
+                >
+                  <option value="responses">OpenAI Responses</option>
+                  <option value="chat_completions">Chat Completions</option>
+                </select>
+                <FieldDescription>
+                  Defaults to OpenAI Responses.
+                </FieldDescription>
+              </Field>
+              <FieldSet className="gap-3">
+                <FieldLegend variant="label">Request modes</FieldLegend>
+                <FieldDescription>
+                  Leave both enabled unless the upstream accepts only one
+                  Responses mode.
+                </FieldDescription>
+                <Field orientation="horizontal">
+                  <Checkbox
+                    id="custom-supports-streaming"
+                    checked={supportsStreaming}
+                    onCheckedChange={(checked) =>
+                      setSupportsStreaming(checked === true)
+                    }
+                    disabled={busy}
+                  />
+                  <FieldContent>
+                    <FieldLabel htmlFor="custom-supports-streaming">
+                      Streaming responses
+                    </FieldLabel>
+                    <FieldDescription>
+                      Accept requests with <code>stream: true</code>.
+                    </FieldDescription>
+                  </FieldContent>
+                </Field>
+                <Field orientation="horizontal">
+                  <Checkbox
+                    id="custom-supports-non-streaming"
+                    checked={supportsNonStreaming}
+                    onCheckedChange={(checked) =>
+                      setSupportsNonStreaming(checked === true)
+                    }
+                    disabled={busy}
+                  />
+                  <FieldContent>
+                    <FieldLabel htmlFor="custom-supports-non-streaming">
+                      Non-streaming responses
+                    </FieldLabel>
+                    <FieldDescription>
+                      Accept requests without <code>stream: true</code>.
+                    </FieldDescription>
+                  </FieldContent>
+                </Field>
+              </FieldSet>
+              <Field>
+                <FieldLabel htmlFor="custom-models">
+                  Manual model override
+                </FieldLabel>
+                <textarea
+                  id="custom-models"
+                  value={models}
+                  onChange={(e) => setModels(e.target.value)}
+                  placeholder="Leave empty to discover all models from /models"
+                  disabled={busy}
+                  rows={4}
+                  className="border-input bg-background placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 min-h-24 w-full rounded-md border px-3 py-2 text-sm shadow-xs outline-none focus-visible:ring-[3px]"
+                />
+                <FieldDescription>
+                  Optional. One model ID per line or comma-separated. Empty
+                  input uses the upstream catalog.
+                </FieldDescription>
+              </Field>
+              <FieldGroup className="sm:flex-row">
+                <Field>
+                  <FieldLabel htmlFor="custom-model-name">
+                    Model display name
+                  </FieldLabel>
+                  <Input
+                    id="custom-model-name"
+                    value={modelName}
+                    onChange={(e) => setModelName(e.target.value)}
+                    placeholder="Use the model ID"
+                    disabled={busy}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="custom-context-window">
+                    Context window
+                  </FieldLabel>
+                  <Input
+                    id="custom-context-window"
+                    value={contextWindow}
+                    onChange={(e) => setContextWindow(e.target.value)}
+                    type="number"
+                    min="0"
+                    step="1"
+                    placeholder="Optional"
+                    disabled={busy}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="custom-output-limit">
+                    Output limit
+                  </FieldLabel>
+                  <Input
+                    id="custom-output-limit"
+                    value={outputLimit}
+                    onChange={(e) => setOutputLimit(e.target.value)}
+                    type="number"
+                    min="0"
+                    step="1"
+                    placeholder="Optional"
+                    disabled={busy}
+                  />
+                </Field>
+              </FieldGroup>
+            </div>
+          </details>
+          {error && <ErrorMessage>{error}</ErrorMessage>}
+        </FieldGroup>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={busy}>
+            {busy && <Spinner data-icon="inline-start" />}
+            {connection ? "Save provider" : "Add provider"}
+          </Button>
+        </DialogFooter>
+      </form>
+    </Dialog>
+  );
+}
+
 export function KeyForm({
   connections,
   routing,
@@ -583,6 +901,7 @@ export function KeyForm({
             {connections.length ? (
               connections.map((c) => {
                 const grant = grants.find((g) => g.connectionId === c.id);
+                const providerRouting = routing?.[c.provider];
                 return (
                   <FieldSet
                     key={c.id}
@@ -671,7 +990,6 @@ export function KeyForm({
                                     id={`${formId}-account-${c.id}-${a.id}`}
                                     checked={grant.accountIds!.includes(a.id)}
                                     disabled={busy}
-
                                     onCheckedChange={(checked) =>
                                       update(c.id, {
                                         accountIds: checked
@@ -693,7 +1011,7 @@ export function KeyForm({
                               ))}
                           </FieldGroup>
                         </FieldSet>
-                        {routing && (
+                        {providerRouting && c.provider !== "custom" && (
                           <FieldSet className="gap-3">
                             <Field orientation="horizontal">
                               <Checkbox
@@ -703,7 +1021,7 @@ export function KeyForm({
                                 onCheckedChange={(checked) =>
                                   update(c.id, {
                                     routing: checked
-                                      ? structuredClone(routing[c.provider])
+                                      ? structuredClone(providerRouting)
                                       : undefined,
                                   })
                                 }
@@ -718,7 +1036,7 @@ export function KeyForm({
                                   <FieldDescription>
                                     Uses{" "}
                                     {routingStrategies[
-                                      routing[c.provider].strategy
+                                      providerRouting.strategy
                                     ].toLowerCase()}{" "}
                                     from Settings.
                                   </FieldDescription>
@@ -938,6 +1256,51 @@ function ModelAccess({
   );
 }
 
+function openCodeConfig(connection: PublicConnection, base: string) {
+  const providerId = connection.openCodeProviderId || "openai_compatible";
+  const modelIds = connection.models.length
+    ? connection.models
+    : ["YOUR_MODEL_ID"];
+  const models = Object.fromEntries(
+    modelIds.map((id, index) => {
+      const limit = {
+        ...(connection.modelContextWindow
+          ? { context: connection.modelContextWindow }
+          : {}),
+        ...(connection.modelOutputLimit
+          ? { output: connection.modelOutputLimit }
+          : {}),
+      };
+      return [
+        id,
+        {
+          name: index === 0 && connection.modelName ? connection.modelName : id,
+          ...(Object.keys(limit).length ? { limit } : {}),
+        },
+      ];
+    }),
+  );
+  return JSON.stringify(
+    {
+      $schema: "https://opencode.ai/config.json",
+      model: `${providerId}/${modelIds[0]}`,
+      provider: {
+        [providerId]: {
+          npm: connection.openCodePackage || "@ai-sdk/openai",
+          name: connection.name,
+          options: {
+            baseURL: base,
+            apiKey: "$AI_FUNNEL_KEY",
+          },
+          models,
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
+
 export function ConnectionDetails({
   connection: c,
   origin,
@@ -952,22 +1315,57 @@ export function ConnectionDetails({
   onSignIn: (account: Account) => void;
 }) {
   const [error, setError] = useState("");
+  const [configFormat, setConfigFormat] = useState<"codex" | "opencode">(
+    "codex",
+  );
+  const isCustom = c.kind === "custom" || c.provider === "custom";
   const root = `${origin}/providers/${c.provider}/${c.id}`;
-  const base = c.provider === "codex" ? `${root}/backend-api/codex` : root;
+  const base = isCustom
+    ? `${root}/v1`
+    : c.provider === "codex"
+      ? `${root}/backend-api/codex`
+      : root;
   const model = c.models.find((m) => !m.includes("/")) || "YOUR_MODEL_ID";
-  const snippet =
-    c.provider === "codex"
+  const providerId = c.providerId || "ai-funnel";
+  const contextWindow = c.modelContextWindow
+    ? `\nmodel_context_window = ${c.modelContextWindow}`
+    : "";
+  const codexSnippet = isCustom
+    ? `model_provider = "${providerId}"\nmodel = "${model}"${contextWindow}\n\n[model_providers.${providerId}]\nname = "${c.name}"\nbase_url = "${base}"\nwire_api = "${c.wireApi || "responses"}"\nenv_key = "AI_FUNNEL_KEY"\nrequires_openai_auth = false`
+    : c.provider === "codex"
       ? `model_provider = "ai-funnel"\nmodel = "${model}"\n\n[model_providers.ai-funnel]\nname = "ai-funnel"\nbase_url = "${base}"\nwire_api = "responses"\nenv_key = "AI_FUNNEL_KEY"\nrequires_openai_auth = false\nsupports_websockets = true`
       : `export ANTHROPIC_BASE_URL='${base}'\nexport ANTHROPIC_AUTH_TOKEN="$AI_FUNNEL_KEY"\nclaude`;
+  const openCodeSnippet = isCustom
+    ? openCodeConfig(c, base)
+    : "OpenCode configuration is available for custom connections.";
+  const generatedCustomConfig =
+    configFormat === "opencode" ? openCodeSnippet : codexSnippet;
+  const [editableCustomConfig, setEditableCustomConfig] = useState(
+    generatedCustomConfig,
+  );
+  useEffect(() => {
+    setEditableCustomConfig(generatedCustomConfig);
+  }, [generatedCustomConfig]);
+  const displayedConfig = isCustom ? editableCustomConfig : codexSnippet;
   return (
     <Dialog title={c.name} onClose={onClose}>
       <Tabs defaultValue="accounts">
         <TabsList className="w-full">
-          <TabsTrigger value="accounts">Accounts</TabsTrigger>
+          <TabsTrigger value="accounts">
+            {isCustom ? "API keys" : "Accounts"}
+          </TabsTrigger>
           <TabsTrigger value="setup">Setup</TabsTrigger>
         </TabsList>
         <TabsContent value="accounts" className="pt-2">
-          <AccountsPanel connection={c} onSaved={onSaved} onSignIn={onSignIn} />
+          {isCustom ? (
+            <CustomAccountsPanel connection={c} onSaved={onSaved} />
+          ) : (
+            <AccountsPanel
+              connection={c}
+              onSaved={onSaved}
+              onSignIn={onSignIn}
+            />
+          )}
         </TabsContent>
         <TabsContent value="setup" className="flex flex-col gap-6 pt-4">
           <div className="flex items-center gap-3">
@@ -975,11 +1373,20 @@ export function ConnectionDetails({
             <div>
               <p className="font-medium">{providerNames[c.provider]}</p>
               <p className="text-sm text-muted-foreground">
-                {c.provider === "codex"
-                  ? "Native Codex Responses"
-                  : "Native Anthropic Messages"}
+                {isCustom
+                  ? `Custom ${c.wireApi || "responses"} upstream`
+                  : c.provider === "codex"
+                    ? "Native Codex Responses"
+                    : "Native Anthropic Messages"}
               </p>
             </div>
+            {isCustom && (
+              <Badge variant="outline">
+                {c.modelContextWindow
+                  ? `${c.modelContextWindow.toLocaleString()} context`
+                  : "context not set"}
+              </Badge>
+            )}
             <Badge variant="secondary" className="ml-auto">
               {c.models.length} models
             </Badge>
@@ -997,22 +1404,59 @@ export function ConnectionDetails({
             <Field>
               <div className="flex items-center justify-between gap-2">
                 <FieldLabel>
-                  {c.provider === "codex" ? "Codex config.toml" : "Claude Code"}
+                  {isCustom
+                    ? "Client configuration"
+                    : c.provider === "codex"
+                      ? "Codex config.toml"
+                      : "Claude Code"}
                 </FieldLabel>
                 <CopyButton
-                  value={snippet}
+                  value={displayedConfig}
                   label="Copy config"
                   onError={setError}
                 />
               </div>
-              <pre className="overflow-x-auto rounded-2xl border bg-muted/40 p-4 text-xs leading-6">
-                <code>{snippet}</code>
-              </pre>
+              {isCustom ? (
+                <>
+                  <ToggleGroup
+                    value={[configFormat]}
+                    onValueChange={(value) => {
+                      if (value[0] === "codex" || value[0] === "opencode") {
+                        setConfigFormat(value[0]);
+                      }
+                    }}
+                    variant="outline"
+                    spacing={0}
+                    className="w-full"
+                  >
+                    <ToggleGroupItem value="codex" className="flex-1">
+                      Codex TOML
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="opencode" className="flex-1">
+                      OpenCode JSON
+                    </ToggleGroupItem>
+                  </ToggleGroup>
+                  <textarea
+                    id="custom-client-config"
+                    value={editableCustomConfig}
+                    onChange={(e) => setEditableCustomConfig(e.target.value)}
+                    spellCheck={false}
+                    rows={16}
+                    className="border-input bg-muted/40 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 min-h-80 w-full rounded-2xl border p-4 font-mono text-xs leading-6 shadow-xs outline-none focus-visible:ring-[3px]"
+                  />
+                </>
+              ) : (
+                <pre className="overflow-x-auto rounded-2xl border bg-muted/40 p-4 text-xs leading-6">
+                  <code>{codexSnippet}</code>
+                </pre>
+              )}
               <FieldDescription>
-                Set AI_FUNNEL_KEY to your client key on this device.
+                {isCustom
+                  ? "Edit this client config before copying if needed. Changes here affect only the copied text; use Edit provider to change routing settings."
+                  : "Set AI_FUNNEL_KEY to your client key on this device."}
               </FieldDescription>
             </Field>
-            {c.provider === "codex" && (
+            {!isCustom && c.provider === "codex" && (
               <Field>
                 <div className="flex items-center justify-between gap-2">
                   <FieldLabel>Compatible clients</FieldLabel>
@@ -1037,5 +1481,144 @@ export function ConnectionDetails({
         </TabsContent>
       </Tabs>
     </Dialog>
+  );
+}
+
+export function CustomAccountsPanel({
+  connection,
+  onSaved,
+}: {
+  connection: PublicConnection;
+  onSaved: () => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [busy, setBusy] = useState<string | boolean>(false);
+  const [error, setError] = useState("");
+  async function add(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/connections/${connection.id}/accounts`, "POST", {
+        name,
+        apiKey,
+      });
+      setName("");
+      setApiKey("");
+      await onSaved();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function update(accountId: string, enabled: boolean) {
+    setBusy(accountId);
+    setError("");
+    try {
+      await api(
+        `/connections/${connection.id}/accounts/${encodeURIComponent(accountId)}`,
+        "PATCH",
+        { enabled },
+      );
+      await onSaved();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function remove(accountId: string) {
+    setBusy(accountId);
+    setError("");
+    try {
+      await api(
+        `/connections/${connection.id}/accounts/${encodeURIComponent(accountId)}`,
+        "DELETE",
+      );
+      await onSaved();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-2">
+        {connection.accounts.map((account) => (
+          <div
+            key={account.id}
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3"
+          >
+            <div className="min-w-0">
+              <p className="font-medium wrap-anywhere">
+                <PrivateText>{account.name}</PrivateText>
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {account.status === "active" ? "Active" : "Paused"} · API key
+              </p>
+            </div>
+            <div className="flex items-center gap-1">
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={!!busy}
+                onClick={() =>
+                  void update(account.id, account.status !== "active")
+                }
+              >
+                {account.status === "active" ? "Pause" : "Resume"}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={!!busy || connection.accounts.length === 1}
+                onClick={() => void remove(account.id)}
+              >
+                Remove
+              </Button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <form
+        onSubmit={add}
+        className="flex flex-col gap-4 rounded-2xl border p-4"
+      >
+        <FieldLegend variant="label">Add API key account</FieldLegend>
+        <Field>
+          <FieldLabel htmlFor="custom-account-name">Account name</FieldLabel>
+          <Input
+            id="custom-account-name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Production"
+            maxLength={80}
+            required
+            disabled={!!busy}
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="custom-account-key">Upstream API key</FieldLabel>
+          <Input
+            id="custom-account-key"
+            type="password"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder="sk-..."
+            autoComplete="off"
+            required
+            disabled={!!busy}
+          />
+        </Field>
+        <Button type="submit" disabled={!!busy}>
+          {busy === true ? <Spinner data-icon="inline-start" /> : null}
+          Add account
+        </Button>
+      </form>
+      {error && <ErrorMessage>{error}</ErrorMessage>}
+    </div>
   );
 }

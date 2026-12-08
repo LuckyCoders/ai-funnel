@@ -9,7 +9,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { api } from "./api";
 import type { RequestLog, PublicConnection, PublicKey } from "./types";
-import { providerNames, providers, type Provider } from "./types";
+import { providerNames, type Provider } from "./types";
 import { PrivateText, usePrivacy } from "./privacy";
 import { Dialog, ErrorMessage, ProviderIcon } from "./ui";
 import { PlanBadge } from "./accounts";
@@ -174,9 +174,7 @@ export function ActivityLog({
     ...c.accounts,
     ...c.archivedAccounts,
   ]);
-  const connected = providers.filter((p) =>
-    connections.some((c) => c.provider === p),
-  );
+  const connected = [...new Set(connections.map((c) => c.provider))];
   function filter(key: string, value: string) {
     update({ [key]: value, page: "" });
   }

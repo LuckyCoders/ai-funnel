@@ -37,7 +37,12 @@ import { UsageOverview } from "./usage.tsx";
 import { QuotaManagement } from "./quota.tsx";
 import { monthlyCost } from "./billing.tsx";
 import { PrivacyButton, PrivateText } from "./privacy.tsx";
-import { ConnectionDetails, ConnectionForm, KeyForm } from "./forms.tsx";
+import {
+  ConnectionDetails,
+  ConnectionForm,
+  CustomConnectionForm,
+  KeyForm,
+} from "./forms.tsx";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -114,7 +119,6 @@ const unsupportedProviders: {
   { name: "Kimi", logo: "kimi-icon.svg" },
   { name: "Devin", logo: "devin.svg" },
   { name: "Meta", logo: "meta.svg" },
-  { name: "OpenAI compatible" },
 ];
 
 const signedOut = (c: PublicConnection) =>
@@ -139,6 +143,9 @@ function Dashboard({ tab }: { tab: Tab }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [modal, setModal] = useState<"key" | "settings" | null>(null);
+  const [customForm, setCustomForm] = useState<PublicConnection | true | null>(
+    null,
+  );
   const [detailsId, setDetailsId] = useState<string | null>(null);
   const [accountProvider, setAccountProvider] = useState<Provider | null>(null);
   const [reauth, setReauth] = useState<Account | null>(null);
@@ -170,6 +177,10 @@ function Dashboard({ tab }: { tab: Tab }) {
   }, [authenticated]);
   const connections = state.connections;
   const connected = connections.filter((c) => c.accounts.length > 0);
+  const usageConnections = connections.filter(
+    (c) =>
+      c.accounts.length > 0 || c.kind === "custom" || c.provider === "custom",
+  );
   const accounts = connected.flatMap((c) => c.accounts);
   const providerEntries = providers.map((provider) => {
     const connection = connections.find((c) => c.provider === provider);
@@ -304,13 +315,13 @@ function Dashboard({ tab }: { tab: Tab }) {
             <UsageMetrics
               daily={state.daily}
               hourly={state.hourly}
-              connections={connected}
+              connections={usageConnections}
             />
           )}
           {tab === "pool" &&
-            (connected.length ? (
+            (usageConnections.length ? (
               <UsageOverview
-                connections={connected}
+                connections={usageConnections}
                 onReconnect={(c) => setAccountProvider(c.provider)}
                 onSignIn={(account, provider) => {
                   setReauth(account);
@@ -344,6 +355,12 @@ function Dashboard({ tab }: { tab: Tab }) {
           {tab === "quota" && <QuotaManagement connections={connected} />}
           {tab === "connections" && (
             <div className="flex min-w-0 flex-col gap-6">
+              <div className="flex justify-end">
+                <Button variant="outline" onClick={() => setCustomForm(true)}>
+                  <Icon icon={Add01Icon} data-icon="inline-start" />
+                  Add custom provider
+                </Button>
+              </div>
               {[true, false].map((enabled) => {
                 const entries = providerEntries.filter(
                   (p) => p.enabled === enabled,
@@ -521,6 +538,142 @@ function Dashboard({ tab }: { tab: Tab }) {
                   </section>
                 );
               })}
+              {[true, false].map((enabled) => {
+                const entries = connections.filter(
+                  (connection) =>
+                    (connection.kind === "custom" ||
+                      connection.provider === "custom") &&
+                    connection.enabled === enabled,
+                );
+                if (!entries.length) return null;
+                const group = enabled
+                  ? "Enabled custom providers"
+                  : "Disabled custom providers";
+                return (
+                  <section
+                    key={group}
+                    aria-label={group}
+                    className="flex min-w-0 flex-col gap-3"
+                  >
+                    <h2 className="text-sm font-medium text-muted-foreground">
+                      {group}
+                    </h2>
+                    <div className="grid min-w-0 gap-4 xl:grid-cols-2">
+                      {entries.map((c) => (
+                        <Card
+                          key={c.id}
+                          size="sm"
+                          role="region"
+                          aria-label={`${c.name} custom connection`}
+                        >
+                          <CardHeader>
+                            <CardTitle
+                              className={cn(
+                                "min-w-0",
+                                !enabled && "opacity-50",
+                              )}
+                            >
+                              <span className="flex items-center gap-3">
+                                <ProviderIcon provider="custom" />
+                                <span className="min-w-0 wrap-anywhere">
+                                  <PrivateText>{c.name}</PrivateText>
+                                </span>
+                              </span>
+                            </CardTitle>
+                            <CardAction>
+                              <Badge variant="secondary">Custom</Badge>
+                            </CardAction>
+                          </CardHeader>
+                          <CardContent>
+                            <div
+                              className={cn(
+                                "flex flex-wrap items-center gap-5 text-sm",
+                                !enabled && "opacity-50",
+                              )}
+                            >
+                              <span>
+                                <strong className="font-medium">
+                                  {c.models.length}
+                                </strong>{" "}
+                                <span className="text-muted-foreground">
+                                  models
+                                </span>
+                              </span>
+                              <span className="truncate text-muted-foreground">
+                                {c.baseUrl}
+                              </span>
+                            </div>
+                          </CardContent>
+                          <CardFooter className="flex-wrap justify-between gap-3">
+                            <div className="flex items-center gap-1">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setDetailsId(c.id)}
+                              >
+                                Setup
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setCustomForm(c)}
+                              >
+                                Edit
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`Sync ${c.name}`}
+                                disabled={!!busy}
+                                onClick={() =>
+                                  void action(c.id, () =>
+                                    api(`/connections/${c.id}/sync`, "POST"),
+                                  )
+                                }
+                              >
+                                {busy === c.id ? (
+                                  <Spinner />
+                                ) : (
+                                  <Icon icon={Refresh01Icon} />
+                                )}
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`${c.enabled ? "Pause" : "Resume"} ${c.name}`}
+                                disabled={!!busy}
+                                onClick={() =>
+                                  void action(c.id, () =>
+                                    api(`/connections/${c.id}`, "PATCH", {
+                                      enabled: !c.enabled,
+                                    }),
+                                  )
+                                }
+                              >
+                                <Icon icon={c.enabled ? PauseIcon : PlayIcon} />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`Remove ${c.name}`}
+                                onClick={() =>
+                                  setRemove({
+                                    type: "connections",
+                                    id: c.id,
+                                    name: c.name,
+                                  })
+                                }
+                              >
+                                <Icon icon={Delete02Icon} />
+                              </Button>
+                            </div>
+                          </CardFooter>
+                        </Card>
+                      ))}
+                    </div>
+                  </section>
+                );
+              })}
               <section
                 aria-label="Unsupported providers"
                 className="flex min-w-0 flex-col gap-3"
@@ -643,6 +796,13 @@ function Dashboard({ tab }: { tab: Tab }) {
             setAccountProvider(null);
             setReauth(null);
           }}
+          onSaved={reload}
+        />
+      )}
+      {customForm && (
+        <CustomConnectionForm
+          connection={customForm === true ? undefined : customForm}
+          onClose={() => setCustomForm(null)}
           onSaved={reload}
         />
       )}

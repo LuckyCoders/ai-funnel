@@ -46,12 +46,42 @@ type Key struct {
 	HasHubKey     bool       `json:"hasHubKey,omitempty"`
 }
 type Connection struct {
-	ID        string    `json:"id"`
-	Provider  string    `json:"provider"`
-	Name      string    `json:"name"`
-	Enabled   bool      `json:"enabled"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID                   string          `json:"id"`
+	Provider             string          `json:"provider"`
+	Kind                 string          `json:"kind,omitempty"`
+	Name                 string          `json:"name"`
+	Enabled              bool            `json:"enabled"`
+	CreatedAt            time.Time       `json:"createdAt"`
+	BaseURL              string          `json:"baseUrl,omitempty"`
+	APIKey               string          `json:"apiKey,omitempty"`
+	WireAPI              string          `json:"wireApi,omitempty"`
+	ProviderID           string          `json:"providerId,omitempty"`
+	OpenCodeProviderID   string          `json:"openCodeProviderId,omitempty"`
+	OpenCodePackage      string          `json:"openCodePackage,omitempty"`
+	Models               []string        `json:"models,omitempty"`
+	ModelName            string          `json:"modelName,omitempty"`
+	ModelContextWindow   int             `json:"modelContextWindow,omitempty"`
+	ModelOutputLimit     int             `json:"modelOutputLimit,omitempty"`
+	SupportsStreaming    bool            `json:"supportsStreaming"`
+	SupportsNonStreaming bool            `json:"supportsNonStreaming"`
+	CustomAccounts       []CustomAccount `json:"customAccounts,omitempty"`
 }
+
+// CustomAccount is an upstream credential attached to a custom connection.
+// It lives in encrypted state and is never returned by publicConnection.
+type CustomAccount struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	APIKey     string     `json:"apiKey"`
+	Enabled    bool       `json:"enabled"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+}
+
+func (c Connection) isCustom() bool {
+	return c.Kind == "custom" || c.Provider == "custom"
+}
+
 type RequestLog struct {
 	ID                string    `json:"id"`
 	At                time.Time `json:"at"`
@@ -114,6 +144,9 @@ type diskState struct {
 	KeyDaily   map[string]DailyUsage `json:"keyDaily"`
 	KeyHourly  map[string]DailyUsage `json:"keyHourly"`
 	TrackingAt *time.Time            `json:"trackingAt,omitempty"`
+	// Custom providers are logged outside the SDK usage callback. This marker
+	// makes the one-time backfill of their retained request logs idempotent.
+	CustomUsageBackfilled bool `json:"customUsageBackfilled,omitempty"`
 	// Keyed by account ID; see recordQuota.
 	QuotaHistory map[string]QuotaHistory `json:"quotaHistory,omitempty"`
 }
@@ -278,6 +311,41 @@ func NewStore(dir, admin string) (*Store, error) {
 				s.state.addKeyUsage(r.KeyID, *r.Tokens, *r.Cost)
 			}
 		}
+	}
+	for id, conn := range s.state.Connections {
+		if !conn.isCustom() {
+			continue
+		}
+		changed := false
+		if len(conn.CustomAccounts) == 0 && conn.APIKey != "" {
+			conn.CustomAccounts = customAccounts(conn)
+			changed = true
+		}
+		if !conn.SupportsStreaming && !conn.SupportsNonStreaming {
+			conn.SupportsStreaming, conn.SupportsNonStreaming = true, true
+			changed = true
+		}
+		if changed {
+			s.state.Connections[id] = conn
+			upgraded = true
+		}
+	}
+	if !s.state.CustomUsageBackfilled {
+		for _, r := range s.state.Requests {
+			if r.Provider != "custom" || r.Tokens == nil || r.Cost == nil {
+				continue
+			}
+			for _, series := range s.state.usageSeries() {
+				series.add(r)
+			}
+			if s.state.TrackingAt == nil {
+				t := r.At
+				s.state.TrackingAt = &t
+			}
+			s.state.addKeyUsage(r.KeyID, *r.Tokens, *r.Cost)
+		}
+		s.state.CustomUsageBackfilled = true
+		upgraded = true
 	}
 	// Prices ship with the binary, so a restart is when new ones can apply.
 	// Runs after the rebuilds above, which count requests at their stored cost.
