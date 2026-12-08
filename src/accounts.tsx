@@ -375,8 +375,13 @@ const plans: Record<Provider, Record<string, [string, number]>> = {
     max20x: ["Ultra", 10],
     ultra: ["Ultra", 10],
   },
+  custom: {},
 };
-const baseNames: Record<Provider, string> = { codex: "Plus", claude: "Pro" };
+const baseNames: Record<Provider, string> = {
+  codex: "Plus",
+  claude: "Pro",
+  custom: "",
+};
 
 // Unknown plans count as the base plan, like routing does.
 export function planOf(provider: Provider, raw: string) {

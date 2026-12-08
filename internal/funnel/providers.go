@@ -105,6 +105,9 @@ func (a *App) providerModels(ctx context.Context, provider string, accountIDs []
 
 func str(v any) string { s, _ := v.(string); return s }
 func (a *App) publicConnection(conn Connection) gin.H {
+	if conn.isCustom() {
+		return publicCustomConnection(conn)
+	}
 	accounts, archived := []Account{}, []Account{}
 	models, _, _ := a.providerModels(context.Background(), conn.Provider, nil)
 	d := a.store.read()
@@ -320,6 +323,9 @@ func (a *App) refreshAccount(ctx context.Context, conn Connection, auth *core.Au
 	})
 }
 func allowedPath(p, path, method string) bool {
+	if p == "custom" {
+		return (method == "GET" && path == "/v1/models") || (method == "POST" && (path == "/v1/responses" || path == "/v1/chat/completions"))
+	}
 	if p != "codex" && p != "claude" {
 		return false
 	}
@@ -374,6 +380,10 @@ func (a *App) provider(c *gin.Context) {
 			return
 		}
 		model = b.Model
+		if provider == "custom" && !plainPolicyFields(body) {
+			fail(c, 400, "Supply the model and stream fields once each, in lower case.")
+			return
+		}
 	}
 	conn, grant, keyID, status, message := a.authorizeProvider(provider, id, value, model, !isWS, nil)
 	if status != 200 {
@@ -385,6 +395,10 @@ func (a *App) provider(c *gin.Context) {
 	}
 	if isWS {
 		a.websocket(c, conn, grant, keyID)
+		return
+	}
+	if conn.isCustom() {
+		a.customProvider(c, conn, grant, keyID, model, path, body)
 		return
 	}
 	if provider == "claude" {
@@ -506,11 +520,33 @@ func (a *App) authorizeProvider(provider, id, value, model string, reserve bool,
 			message = "This key does not allow the provider or model."
 			return fmt.Errorf("denied")
 		}
-		for _, account := range grant.AccountIDs {
-			if authProviders[account] != provider {
+		if conn.isCustom() {
+			if model != "" && !contains(conn.Models, model) {
+				status = 403
+				message = "This model is not available on this connection."
+				return fmt.Errorf("denied")
+			}
+			account := pickCustomAccount(conn, grant.AccountIDs)
+			if account == nil {
 				status = 503
 				message = "Assigned account unavailable."
 				return fmt.Errorf("denied")
+			}
+			// Listing models names no model and is answered without the upstream.
+			if reserve && model != "" {
+				// account points into the stored connection, so this rotates the pool.
+				t := now()
+				account.LastUsedAt = &t
+			}
+			// Hand the caller only the account this request uses.
+			conn.CustomAccounts, grant.AccountIDs = []CustomAccount{*account}, []string{account.ID}
+		} else {
+			for _, account := range grant.AccountIDs {
+				if authProviders[account] != provider {
+					status = 503
+					message = "Assigned account unavailable."
+					return fmt.Errorf("denied")
+				}
 			}
 		}
 		if k.DailyLimit != nil && d.Usage[usageID(k.ID)] >= *k.DailyLimit {

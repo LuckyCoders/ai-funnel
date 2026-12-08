@@ -1,8 +1,12 @@
-export type Provider = "codex" | "claude";
-export const providers: Provider[] = ["codex", "claude"];
+// Subscription providers have sign-in, quotas and routing. Custom connections
+// forward to an OpenAI-compatible service with API keys and have none of those.
+export type Subscription = "codex" | "claude";
+export type Provider = Subscription | "custom";
+export const providers: Subscription[] = ["codex", "claude"];
 export const providerNames: Record<Provider, string> = {
   codex: "Codex",
   claude: "Claude",
+  custom: "Custom",
 };
 export interface Quota {
   label: string;
@@ -56,6 +60,17 @@ export interface PublicConnection {
   createdAt: string;
   hasApiKey: boolean;
   hasManagementAccess: boolean;
+  // Set on custom connections only.
+  baseUrl?: string;
+  wireApi?: "responses" | "chat_completions";
+  supportsStreaming?: boolean;
+  supportsNonStreaming?: boolean;
+  providerId?: string;
+  openCodeProviderId?: string;
+  openCodePackage?: string;
+  modelName?: string;
+  modelContextWindow?: number;
+  modelOutputLimit?: number;
 }
 export interface Grant {
   connectionId: string;
@@ -162,5 +177,5 @@ export interface Routing {
 export interface Settings {
   autoUseResets: boolean;
   hasHubKey: boolean;
-  routing?: Record<Provider, Routing>;
+  routing?: Record<Subscription, Routing>;
 }

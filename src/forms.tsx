@@ -14,6 +14,7 @@ import {
   type PublicConnection,
   type PublicKey,
   type Routing,
+  type Subscription,
 } from "./types.ts";
 import { RoutingFields } from "./settings.tsx";
 import { api } from "./api.ts";
@@ -37,6 +38,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { DialogFooter } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AccountsPanel } from "./billing.tsx";
+import { CustomAccountsPanel, customSnippets, wireApiName } from "./custom.tsx";
 import { Spinner } from "@/components/ui/spinner";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -351,7 +353,7 @@ export function KeyForm({
 }: {
   connections: PublicConnection[];
   // Provider routing from Settings, used until a key sets its own.
-  routing?: Record<Provider, Routing>;
+  routing?: Record<Subscription, Routing>;
   clientKey?: PublicKey;
   inline?: boolean;
   onClose: () => void;
@@ -367,8 +369,11 @@ export function KeyForm({
     clientKey?.expiresAt?.slice(0, 10) ?? "",
   );
   const [mode, setMode] = useState<"create" | "import">("create");
+  // A grant for a removed connection has no controls and would fail every save.
   const [grants, setGrants] = useState<Grant[]>(() =>
-    structuredClone(clientKey?.grants ?? []),
+    structuredClone(clientKey?.grants ?? []).filter((g) =>
+      connections.some((c) => c.id === g.connectionId),
+    ),
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -583,6 +588,9 @@ export function KeyForm({
             {connections.length ? (
               connections.map((c) => {
                 const grant = grants.find((g) => g.connectionId === c.id);
+                // Custom connections have no routing to override.
+                const providerRouting =
+                  c.provider !== "custom" && routing?.[c.provider];
                 return (
                   <FieldSet
                     key={c.id}
@@ -693,7 +701,7 @@ export function KeyForm({
                               ))}
                           </FieldGroup>
                         </FieldSet>
-                        {routing && (
+                        {providerRouting && (
                           <FieldSet className="gap-3">
                             <Field orientation="horizontal">
                               <Checkbox
@@ -703,7 +711,7 @@ export function KeyForm({
                                 onCheckedChange={(checked) =>
                                   update(c.id, {
                                     routing: checked
-                                      ? structuredClone(routing[c.provider])
+                                      ? structuredClone(providerRouting)
                                       : undefined,
                                   })
                                 }
@@ -718,7 +726,7 @@ export function KeyForm({
                                   <FieldDescription>
                                     Uses{" "}
                                     {routingStrategies[
-                                      routing[c.provider].strategy
+                                      providerRouting.strategy
                                     ].toLowerCase()}{" "}
                                     from Settings.
                                   </FieldDescription>
@@ -952,22 +960,51 @@ export function ConnectionDetails({
   onSignIn: (account: Account) => void;
 }) {
   const [error, setError] = useState("");
+  const [shown, setShown] = useState(0);
+  const custom = c.provider === "custom";
   const root = `${origin}/providers/${c.provider}/${c.id}`;
-  const base = c.provider === "codex" ? `${root}/backend-api/codex` : root;
-  const model = c.models.find((m) => !m.includes("/")) || "YOUR_MODEL_ID";
-  const snippet =
+  const base =
     c.provider === "codex"
-      ? `model_provider = "ai-funnel"\nmodel = "${model}"\n\n[model_providers.ai-funnel]\nname = "ai-funnel"\nbase_url = "${base}"\nwire_api = "responses"\nenv_key = "AI_FUNNEL_KEY"\nrequires_openai_auth = false\nsupports_websockets = true`
-      : `export ANTHROPIC_BASE_URL='${base}'\nexport ANTHROPIC_AUTH_TOKEN="$AI_FUNNEL_KEY"\nclaude`;
+      ? `${root}/backend-api/codex`
+      : custom
+        ? `${root}/v1`
+        : root;
+  const model = c.models.find((m) => !m.includes("/")) || "YOUR_MODEL_ID";
+  const snippets = custom
+    ? customSnippets(c, base)
+    : c.provider === "codex"
+      ? [
+          {
+            label: "Codex config.toml",
+            text: `model_provider = "ai-funnel"\nmodel = "${model}"\n\n[model_providers.ai-funnel]\nname = "ai-funnel"\nbase_url = "${base}"\nwire_api = "responses"\nenv_key = "AI_FUNNEL_KEY"\nrequires_openai_auth = false\nsupports_websockets = true`,
+          },
+        ]
+      : [
+          {
+            label: "Claude Code",
+            text: `export ANTHROPIC_BASE_URL='${base}'\nexport ANTHROPIC_AUTH_TOKEN="$AI_FUNNEL_KEY"\nclaude`,
+          },
+        ];
+  const snippet = snippets[shown] ?? snippets[0];
   return (
     <Dialog title={c.name} onClose={onClose}>
       <Tabs defaultValue="accounts">
         <TabsList className="w-full">
-          <TabsTrigger value="accounts">Accounts</TabsTrigger>
+          <TabsTrigger value="accounts">
+            {custom ? "Upstream keys" : "Accounts"}
+          </TabsTrigger>
           <TabsTrigger value="setup">Setup</TabsTrigger>
         </TabsList>
         <TabsContent value="accounts" className="pt-2">
-          <AccountsPanel connection={c} onSaved={onSaved} onSignIn={onSignIn} />
+          {custom ? (
+            <CustomAccountsPanel connection={c} onSaved={onSaved} />
+          ) : (
+            <AccountsPanel
+              connection={c}
+              onSaved={onSaved}
+              onSignIn={onSignIn}
+            />
+          )}
         </TabsContent>
         <TabsContent value="setup" className="flex flex-col gap-6 pt-4">
           <div className="flex items-center gap-3">
@@ -975,9 +1012,11 @@ export function ConnectionDetails({
             <div>
               <p className="font-medium">{providerNames[c.provider]}</p>
               <p className="text-sm text-muted-foreground">
-                {c.provider === "codex"
-                  ? "Native Codex Responses"
-                  : "Native Anthropic Messages"}
+                {custom
+                  ? wireApiName(c)
+                  : c.provider === "codex"
+                    ? "Native Codex Responses"
+                    : "Native Anthropic Messages"}
               </p>
             </div>
             <Badge variant="secondary" className="ml-auto">
@@ -996,17 +1035,34 @@ export function ConnectionDetails({
             </Field>
             <Field>
               <div className="flex items-center justify-between gap-2">
-                <FieldLabel>
-                  {c.provider === "codex" ? "Codex config.toml" : "Claude Code"}
-                </FieldLabel>
+                <FieldLabel>{snippet.label}</FieldLabel>
                 <CopyButton
-                  value={snippet}
+                  value={snippet.text}
                   label="Copy config"
                   onError={setError}
                 />
               </div>
+              {snippets.length > 1 && (
+                <ToggleGroup
+                  value={[String(snippets.indexOf(snippet))]}
+                  onValueChange={(value) => value[0] && setShown(+value[0])}
+                  variant="outline"
+                  spacing={0}
+                  className="w-full"
+                >
+                  {snippets.map(({ label }, i) => (
+                    <ToggleGroupItem
+                      key={label}
+                      value={String(i)}
+                      className="flex-1"
+                    >
+                      {label.split(" ")[0]}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
+              )}
               <pre className="overflow-x-auto rounded-2xl border bg-muted/40 p-4 text-xs leading-6">
-                <code>{snippet}</code>
+                <code>{snippet.text}</code>
               </pre>
               <FieldDescription>
                 Set AI_FUNNEL_KEY to your client key on this device.

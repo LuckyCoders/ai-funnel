@@ -10,10 +10,10 @@ import {
 } from "@hugeicons/core-free-icons";
 import type {
   DailyUsage,
-  Provider,
   PublicConnection,
   PublicKey,
   Routing,
+  Subscription,
   UsageTotals,
 } from "./types";
 import { providerNames } from "./types";
@@ -68,7 +68,7 @@ export function KeyManager({
 }: {
   keys: PublicKey[];
   connections: PublicConnection[];
-  routing?: Record<Provider, Routing>;
+  routing?: Record<Subscription, Routing>;
   origin: string;
   busy: boolean;
   onAdd: () => void;

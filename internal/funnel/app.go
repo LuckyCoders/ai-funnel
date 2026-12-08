@@ -1,11 +1,14 @@
 package funnel
 
 import (
+	"cmp"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -289,9 +292,21 @@ func (a *App) dashboard(c *gin.Context) {
 		return
 	}
 	if p == "connections" && m == "POST" {
-		var b Connection
-		if !decode(c, &b) {
+		var body struct {
+			customSettings
+			Provider string `json:"provider"`
+			APIKey   string `json:"apiKey"`
+		}
+		if !decode(c, &body) {
 			return
+		}
+		if body.Provider == "custom" {
+			a.createCustomConnection(c, body.customSettings, body.APIKey)
+			return
+		}
+		b := Connection{Provider: body.Provider}
+		if body.Name != nil {
+			b.Name = *body.Name
 		}
 		if !contains([]string{"codex", "claude"}, b.Provider) || strings.TrimSpace(b.Name) == "" || len(b.Name) > 80 {
 			fail(c, 400, "Supply a provider and connection name.")
@@ -342,8 +357,14 @@ func (a *App) dashboard(c *gin.Context) {
 			fail(c, 404, "Connection not found.")
 			return
 		}
+		if conn.isCustom() && a.customRoute(c, conn, parts[2:], m) {
+			return
+		}
 		if len(parts) == 3 && parts[2] == "models" && m == "GET" {
 			models, _, err := a.providerModels(c.Request.Context(), conn.Provider, nil)
+			if conn.isCustom() {
+				models, err = conn.Models, nil
+			}
 			if err != nil {
 				fail(c, 502, "Provider model catalog unavailable.")
 				return
@@ -518,13 +539,13 @@ func (a *App) managementResponse(c *gin.Context, status int, b []byte) {
 }
 func (a *App) state(c *gin.Context) {
 	d := a.store.read()
+	// Custom connections share a provider, so creation time keeps their order stable.
 	conns := []any{}
-	for _, v := range d.Connections {
+	for _, v := range slices.SortedFunc(maps.Values(d.Connections), func(x, y Connection) int {
+		return cmp.Or(cmp.Compare(x.Provider, y.Provider), x.CreatedAt.Compare(y.CreatedAt), cmp.Compare(x.ID, y.ID))
+	}) {
 		conns = append(conns, a.publicConnection(v))
 	}
-	sort.Slice(conns, func(i, j int) bool {
-		return conns[i].(gin.H)["provider"].(string) < conns[j].(gin.H)["provider"].(string)
-	})
 	keys := []Key{}
 	for _, k := range d.Keys {
 		k = k.public()

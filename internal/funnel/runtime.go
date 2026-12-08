@@ -226,6 +226,9 @@ func NewRuntime(store *Store, host string, port int, publicURL, dist string, add
 	svc, e := cliproxy.NewBuilder().WithConfig(cfg).WithConfigPath(cfgPath).WithCoreAuthManager(manager).WithWatcherFactory(func(string, string, func(*config.Config)) (*cliproxy.WatcherWrapper, error) {
 		return &cliproxy.WatcherWrapper{}, nil
 	}).WithServerOptions(
+		// With request-log off the SDK still writes every failed request, body
+		// included, to a plaintext error log. Bodies here carry credentials.
+		sdkapi.WithRequestLoggerFactory(nil),
 		// SDK-owned routes stay private. Our routes run after its negotiated
 		// response compression rather than aborting that middleware early.
 		sdkapi.WithMiddleware(func(c *gin.Context) {

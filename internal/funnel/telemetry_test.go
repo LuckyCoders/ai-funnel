@@ -76,6 +76,13 @@ func TestUsageAccountingAndDeduplication(t *testing.T) {
 	if !ranged.Priced || ranged.Max <= ranged.Min {
 		t.Fatalf("write retention uncertainty lost: %+v", ranged)
 	}
+	// A custom upstream's GPT model, often vendor-qualified, uses OpenAI's price.
+	if cost := estimateCost("custom", "openai/gpt-6.1-sol", "", Tokens{Input: 1000, Total: 1000}); !cost.Priced || cost.Model != "openai/gpt-6.1-sol" {
+		t.Fatalf("custom GPT model was not priced: %+v", cost)
+	}
+	if cost := estimateCost("custom", "llama", "", Tokens{Total: 100}); cost.Priced {
+		t.Fatal("unknown custom model presented as free")
+	}
 	unknown := estimateCost("codex", "unknown-model", "", Tokens{Total: 100})
 	if unknown.Priced {
 		t.Fatal("unknown model presented as free")

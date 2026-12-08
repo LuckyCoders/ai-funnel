@@ -3,6 +3,7 @@ package funnel
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
@@ -65,6 +66,15 @@ func TestRefreshKeepsCredentialsEncrypted(t *testing.T) {
 	if got, _ := refreshed.Metadata["refresh_token"].(string); got != "rotated-refresh-secret" {
 		t.Fatalf("refresh did not rotate the token: %q", got)
 	}
+	// A failed dashboard request carries a credential in its body. The SDK's
+	// error log must not write it down. The upstream here is unreachable.
+	r, _ := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d/api/connections", port), strings.NewReader(`{"provider":"custom","baseUrl":"http://127.0.0.1:9/v1","apiKey":"upstream-key-secret"}`))
+	r.Header.Set("Authorization", "Bearer "+store.Admin)
+	response, e := (&http.Client{Transport: &http.Transport{}}).Do(r)
+	if e != nil || response.StatusCode != 502 {
+		t.Fatalf("failed creation: %v %v", response, e)
+	}
+	response.Body.Close()
 	e = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -79,8 +89,8 @@ func TestRefreshKeepsCredentialsEncrypted(t *testing.T) {
 			t.Errorf("SDK kv store written at %s", path)
 		}
 		b, err := os.ReadFile(path)
-		if err == nil && bytes.Contains(b, []byte("rotated-refresh-secret")) {
-			t.Errorf("plaintext refresh token in %s", path)
+		if err == nil && (bytes.Contains(b, []byte("rotated-refresh-secret")) || bytes.Contains(b, []byte("upstream-key-secret"))) {
+			t.Errorf("plaintext credential in %s", path)
 		}
 		return err
 	})

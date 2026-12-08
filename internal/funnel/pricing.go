@@ -43,12 +43,18 @@ var prices = map[string]rate{
 
 func estimateCost(provider, model, tier string, t Tokens) Cost {
 	c := Cost{Model: model, Tier: tier, Version: "2026-11-11"}
+	name := strings.TrimSpace(strings.Split(model, "(")[0])
+	name = strings.TrimSuffix(name, "-latest")
+	// A custom upstream serving a GPT model, often listed as "openai/gpt-...",
+	// is estimated at OpenAI's published price. What it really charges is unknown.
+	custom := provider == "custom"
+	if name = strings.TrimPrefix(name, "openai/"); custom && strings.HasPrefix(name, "gpt") {
+		provider = "codex"
+	}
 	if provider != "codex" && provider != "claude" {
 		c.Note = "No verified provider price"
 		return c
 	}
-	name := strings.TrimSpace(strings.Split(model, "(")[0])
-	name = strings.TrimSuffix(name, "-latest")
 	// Dated model snapshots use their family's published price.
 	if i := strings.LastIndex(name, "-20"); i > 0 && len(name[i+1:]) == 8 {
 		name = name[:i]
@@ -110,6 +116,9 @@ func estimateCost(provider, model, tier string, t Tokens) Cost {
 	c.Min = c.Input + c.Output + c.Reasoning + c.CacheRead + c.CacheWrite
 	c.Max = c.Min + float64(t.CacheWrite)*(p.writeMax-p.writeMin)/1e6*multiplier
 	c.Priced = true
+	if custom {
+		c.Note = "Estimated at OpenAI's published price"
+	}
 	if t.CacheWrite > 0 {
 		c.Note = "Cache-write retention not reported; range uses published short/long retention prices"
 	}

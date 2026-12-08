@@ -3,6 +3,7 @@ package funnel
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -93,7 +94,12 @@ func validateKey(k Key, connections map[string]Connection, accounts map[string]s
 			return fmt.Errorf("Subscription-only access is supported for Codex.")
 		}
 		for _, id := range g.AccountIDs {
-			if accounts[id] != conn.Provider {
+			if conn.isCustom() {
+				// API keys belong to one connection, not to a provider's shared pool.
+				if !slices.ContainsFunc(conn.CustomAccounts, func(a CustomAccount) bool { return a.ID == id }) {
+					return fmt.Errorf("Account not found in this provider.")
+				}
+			} else if accounts[id] != conn.Provider {
 				return fmt.Errorf("Account not found in this provider.")
 			}
 		}

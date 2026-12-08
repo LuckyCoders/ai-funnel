@@ -38,7 +38,6 @@ test("dashboard authentication, provider setup, and direct sign-in", async ({
     "Kimi",
     "Devin",
     "Meta",
-    "OpenAI compatible",
   ]);
   await claude
     .getByRole("button", { name: "Add account", exact: true })
@@ -1679,4 +1678,46 @@ test("quota pool charts a model's own limit and its drain rate", async ({
       .locator(".recharts-cartesian-axis-tick-value", { hasText: "%/h" })
       .first(),
   ).toBeVisible();
+});
+
+test("a custom provider can be added, edited and removed", async ({ page }) => {
+  await page.goto("/connections");
+  await page
+    .getByLabel("Dashboard key", { exact: true })
+    .fill("browser-test-dashboard-key");
+  await page.getByRole("button", { name: "Unlock dashboard" }).click();
+  const custom = page.getByRole("region", { name: "Custom providers" });
+  await custom.getByRole("button", { name: "Add custom provider" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Base URL").fill("http://127.0.0.1:9/v1");
+  await dialog.getByLabel("Upstream key").fill("sk-upstream-test");
+  // Listing the models skips reading them from the unreachable upstream.
+  await dialog.getByText("Advanced settings").click();
+  await dialog.getByLabel("Models").fill("model-a\nmodel-b");
+  await dialog.getByLabel("Context window").fill("200000");
+  await dialog.getByRole("button", { name: "Add provider" }).click();
+  const card = custom.getByRole("region", { name: "127.0.0.1 connection" });
+  await expect(card).toContainText("2 models");
+
+  // Saving with Advanced settings closed keeps what they hold.
+  await card.getByRole("button", { name: "Edit" }).click();
+  await dialog.getByLabel("Name", { exact: true }).fill("Local models");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  const renamed = custom.getByRole("region", {
+    name: "Local models connection",
+  });
+  await expect(renamed).toContainText("2 models");
+  await renamed.getByRole("button", { name: "Manage" }).click();
+  await dialog.getByRole("tab", { name: "Setup" }).click();
+  const config = dialog.locator("pre");
+  await expect(config).toContainText('model = "model-a"');
+  await expect(config).toContainText("model_context_window = 200000");
+  await expect(config).toContainText("/providers/custom/custom-");
+  await dialog.getByRole("button", { name: "OpenCode" }).click();
+  await expect(config).toContainText('"apiKey": "{env:AI_FUNNEL_KEY}"');
+  await page.keyboard.press("Escape");
+
+  await renamed.getByRole("button", { name: "Remove Local models" }).click();
+  await page.getByRole("button", { name: "Remove connection" }).click();
+  await expect(custom.getByRole("region")).toHaveCount(0);
 });

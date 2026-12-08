@@ -2,6 +2,7 @@ import { HugeiconsIcon as Icon } from "@hugeicons/react";
 import {
   AlertCircleIcon,
   Copy01Icon,
+  Link01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -36,7 +37,9 @@ export function ProviderIcon({
         className,
       )}
     >
-      {provider === "claude" ? (
+      {provider === "custom" ? (
+        <Icon icon={Link01Icon} className="size-full text-muted-foreground" />
+      ) : provider === "claude" ? (
         <img
           src="/providers/claude.svg"
           alt=""

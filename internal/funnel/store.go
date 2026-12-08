@@ -51,7 +51,35 @@ type Connection struct {
 	Name      string    `json:"name"`
 	Enabled   bool      `json:"enabled"`
 	CreatedAt time.Time `json:"createdAt"`
+	// The rest is set only on custom connections; see custom.go.
+	BaseURL string   `json:"baseUrl,omitempty"`
+	WireAPI string   `json:"wireApi,omitempty"`
+	Models  []string `json:"models,omitempty"`
+	// Request modes the upstream accepts.
+	SupportsStreaming    bool `json:"supportsStreaming,omitempty"`
+	SupportsNonStreaming bool `json:"supportsNonStreaming,omitempty"`
+	// Upstream credentials. They never leave the encrypted state.
+	CustomAccounts []CustomAccount `json:"customAccounts,omitempty"`
+	// Only shape the client snippets in the Setup dialog. Empty uses the default.
+	ProviderID         string `json:"providerId,omitempty"`
+	OpenCodeProviderID string `json:"openCodeProviderId,omitempty"`
+	OpenCodePackage    string `json:"openCodePackage,omitempty"`
+	ModelName          string `json:"modelName,omitempty"`
+	ModelContextWindow int    `json:"modelContextWindow,omitempty"`
+	ModelOutputLimit   int    `json:"modelOutputLimit,omitempty"`
 }
+
+type CustomAccount struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	APIKey     string     `json:"apiKey"`
+	Enabled    bool       `json:"enabled"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+}
+
+func (c Connection) isCustom() bool { return c.Provider == "custom" }
+
 type RequestLog struct {
 	ID                string    `json:"id"`
 	At                time.Time `json:"at"`
