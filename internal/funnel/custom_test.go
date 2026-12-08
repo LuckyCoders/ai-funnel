@@ -136,6 +136,29 @@ func TestCustomConnection(t *testing.T) {
 	}
 }
 
+func TestCustomUsageReassemblesMultilineResponsesSSE(t *testing.T) {
+	body := []byte("event: response.completed\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\n" +
+		"data: \"model\":\"gpt-6.1-sol\",\"status\":\"completed\",\n" +
+		"data: \"usage\":{\"input_tokens\":12,\"output_tokens\":8,\"total_tokens\":20}}}\n\n" +
+		"data: [DONE]\n\n")
+	model, _, tokens := readCustomUsage(body, true)
+	if model != "gpt-6.1-sol" || tokens == nil || tokens.Total != 20 {
+		t.Fatalf("multiline SSE usage was not reconstructed: model=%q tokens=%+v", model, tokens)
+	}
+	if status := customResponseStatusFromBody(body, true); status != "completed" {
+		t.Fatalf("multiline SSE completion was not detected: %q", status)
+	}
+}
+
+func TestCustomUsageMarksMissingTerminalSSEIncomplete(t *testing.T) {
+	body := []byte("event: response.output_text.delta\n" +
+		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n")
+	if status := customResponseStatusFromBody(body, true); status != "incomplete" {
+		t.Fatalf("missing terminal SSE event was not marked incomplete: %q", status)
+	}
+}
+
 func TestCustomSettings(t *testing.T) {
 	fresh := Connection{SupportsStreaming: true, SupportsNonStreaming: true}
 	text := func(s string) *string { return &s }

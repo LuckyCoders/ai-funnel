@@ -84,6 +84,14 @@ const costSummary = (r: RequestLog) =>
     : r.cost.max - r.cost.min <= 0.00001
       ? money(r.cost.min)
       : `≈${money((r.cost.min + r.cost.max) / 2)}`;
+const responseStatusLabel = (r: RequestLog) =>
+  r.responseStatus === "incomplete"
+    ? "Incomplete response"
+    : r.responseStatus === "failed"
+      ? "Failed response"
+      : r.responseStatus === "completed"
+        ? "Completed"
+        : "Unknown";
 const dayLabel = (at: string) => {
   const date = new Date(at);
   const today = new Date();
@@ -395,7 +403,10 @@ export function ActivityLog({
           <TableBody>
             {result.items.map((r, index) => {
               const day = dayLabel(r.at);
-              const failed = r.status >= 400;
+              const failed =
+                r.status >= 400 ||
+                r.responseStatus === "incomplete" ||
+                r.responseStatus === "failed";
               const provider = providerOf(r);
               return (
                 <Fragment key={r.id}>
@@ -469,7 +480,14 @@ export function ActivityLog({
                     ) : (
                       <>
                         <TableCell className="text-right tabular-nums">
-                          <p>{r.tokens ? compact(r.tokens.total) : "-"}</p>
+                          <p>
+                            {r.tokens
+                              ? compact(r.tokens.total)
+                              : r.responseStatus === "incomplete" ||
+                                  r.responseStatus === "failed"
+                                ? responseStatusLabel(r)
+                                : "-"}
+                          </p>
                           {!!r.tokens?.cacheRead && (
                             <p className="text-xs text-muted-foreground">
                               {compact(r.tokens.cacheRead)} cached
@@ -490,7 +508,12 @@ export function ActivityLog({
                           className="text-right tabular-nums"
                           title={r.tokens ? costLabel(r.cost) : undefined}
                         >
-                          {r.tokens ? costSummary(r) : "-"}
+                          {r.tokens
+                            ? costSummary(r)
+                            : r.responseStatus === "incomplete" ||
+                                r.responseStatus === "failed"
+                              ? "Unavailable"
+                              : "-"}
                         </TableCell>
                       </>
                     )}
@@ -665,6 +688,7 @@ function RequestDetails({
             ? `${r.status}${r.errorCode ? ` ${r.errorCode}` : ""}`
             : `${r.status} OK`,
         ],
+        ["Response", responseStatusLabel(r)],
       ],
     ],
     [
