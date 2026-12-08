@@ -77,6 +77,27 @@ func TestCustomCapabilitiesDefaultAndOverrides(t *testing.T) {
 	}
 }
 
+func TestUsageFromSSEReassemblesMultilineResponsesUsage(t *testing.T) {
+	body := []byte("event: response.completed\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\n" +
+		"data: \"model\":\"gpt-6.1-sol\",\"status\":\"completed\",\n" +
+		"data: \"usage\":{\"input_tokens\":12,\"output_tokens\":8,\"total_tokens\":20}}}\n\n" +
+		"data: [DONE]\n\n")
+	usage := usageFromSSE(body, "fallback-model")
+	if usage.ResponseStatus != "completed" || usage.Model != "gpt-6.1-sol" || usage.Tokens == nil || usage.Tokens.Total != 20 {
+		t.Fatalf("multiline SSE usage was not reconstructed: %+v", usage)
+	}
+}
+
+func TestUsageFromSSEMarksMissingTerminalEventIncomplete(t *testing.T) {
+	body := []byte("event: response.output_text.delta\n" +
+		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n")
+	usage := usageFromSSE(body, "gpt-6.1-sol")
+	if usage.ResponseStatus != "incomplete" {
+		t.Fatalf("missing terminal SSE event was not marked incomplete: %+v", usage)
+	}
+}
+
 func TestCustomConnectionCreationDiscoversModels(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {

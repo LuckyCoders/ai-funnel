@@ -1,7 +1,6 @@
 package funnel
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -358,9 +357,10 @@ func customHTTPClient() *http.Client {
 }
 
 type customUsage struct {
-	Tokens      *Tokens
-	Model       string
-	ServiceTier string
+	Tokens         *Tokens
+	Model          string
+	ServiceTier    string
+	ResponseStatus string
 }
 
 func jsonNumber(value any) int64 {
@@ -375,13 +375,60 @@ func jsonNumber(value any) int64 {
 	}
 }
 
+func responseStatus(value map[string]any) string {
+	switch strings.ToLower(strings.TrimSpace(str(value["type"]))) {
+	case "response.completed":
+		return "completed"
+	case "response.incomplete":
+		return "incomplete"
+	case "response.failed", "error":
+		return "failed"
+	}
+	if nested, ok := value["response"].(map[string]any); ok {
+		if status := responseStatus(nested); status != "" {
+			return status
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(str(value["status"]))) {
+	case "completed":
+		return "completed"
+	case "incomplete":
+		return "incomplete"
+	case "failed":
+		return "failed"
+	}
+	return ""
+}
+
+func chatStreamFinished(value map[string]any) bool {
+	choices, ok := value["choices"].([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range choices {
+		choice, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if finish, exists := choice["finish_reason"]; exists && finish != nil && str(finish) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func usageObject(value map[string]any, fallbackModel string) customUsage {
+	status := responseStatus(value)
 	usage, _ := value["usage"].(map[string]any)
 	if usage == nil {
 		if nested, ok := value["response"].(map[string]any); ok {
-			return usageObject(nested, fallbackModel)
+			result := usageObject(nested, fallbackModel)
+			if result.ResponseStatus == "" {
+				result.ResponseStatus = status
+			}
+			return result
 		}
-		return customUsage{Model: str(value["model"])}
+		return customUsage{Model: str(value["model"]), ResponseStatus: status}
 	}
 	input := jsonNumber(usage["input_tokens"])
 	if input == 0 {
@@ -414,7 +461,8 @@ func usageObject(value map[string]any, fallbackModel string) customUsage {
 			}
 			return fallbackModel
 		}(),
-		ServiceTier: str(value["service_tier"]),
+		ServiceTier:    str(value["service_tier"]),
+		ResponseStatus: status,
 	}
 }
 
@@ -426,28 +474,66 @@ func usageFromJSON(body []byte, fallbackModel string) customUsage {
 	return usageObject(value, fallbackModel)
 }
 
+// sseDataEvents reconstructs complete SSE events before JSON decoding. SSE
+// permits one event's data to span multiple `data:` lines; decoding each line
+// independently loses the final Responses usage event for those providers.
+func sseDataEvents(body []byte) []string {
+	text := strings.ReplaceAll(strings.ReplaceAll(string(body), "\r\n", "\n"), "\r", "\n")
+	events := []string{}
+	for _, block := range strings.Split(text, "\n\n") {
+		data := []string{}
+		for _, line := range strings.Split(block, "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "data:") {
+				data = append(data, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			}
+		}
+		if len(data) > 0 {
+			events = append(events, strings.Join(data, "\n"))
+		}
+	}
+	return events
+}
+
 func usageFromSSE(body []byte, fallbackModel string) customUsage {
 	var result customUsage
-	scanner := bufio.NewScanner(bytes.NewReader(body))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
+	for _, data := range sseDataEvents(body) {
+		if data == "" {
 			continue
 		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
+		if data == "[DONE]" {
+			result.ResponseStatus = "completed"
 			continue
 		}
-		usage := usageFromJSON([]byte(data), fallbackModel)
+		var value map[string]any
+		if json.Unmarshal([]byte(data), &value) != nil {
+			continue
+		}
+		if status := responseStatus(value); status != "" {
+			result.ResponseStatus = status
+		} else if chatStreamFinished(value) {
+			result.ResponseStatus = "completed"
+		}
+		usage := usageObject(value, fallbackModel)
 		if usage.Tokens != nil {
+			status := result.ResponseStatus
 			result = usage
+			if result.ResponseStatus == "" {
+				result.ResponseStatus = status
+			}
 		}
 		if usage.Model != "" {
 			result.Model = usage.Model
 		}
+		if result.ResponseStatus == "" && usage.ResponseStatus != "" {
+			result.ResponseStatus = usage.ResponseStatus
+		}
 	}
 	if result.Model == "" {
 		result.Model = fallbackModel
+	}
+	if result.ResponseStatus == "" {
+		result.ResponseStatus = "incomplete"
 	}
 	return result
 }
@@ -518,7 +604,7 @@ func (a *App) customProvider(c *gin.Context, conn Connection, keyID, accountID, 
 	requestID := token()[:24]
 	response, err := customHTTPClient().Do(request)
 	if err != nil {
-		a.logRequest(RequestLog{ID: requestID, At: now(), ConnectionID: conn.ID, KeyID: keyID, AccountID: accountID, Model: model, Provider: conn.Provider, Transport: "HTTP", Status: 502, DurationMs: time.Since(started).Milliseconds(), ErrorCode: "custom_upstream_transport"})
+		a.logRequest(RequestLog{ID: requestID, At: now(), ConnectionID: conn.ID, KeyID: keyID, AccountID: accountID, Model: model, Provider: conn.Provider, Transport: "HTTP", Status: 502, DurationMs: time.Since(started).Milliseconds(), ResponseStatus: "failed", ErrorCode: "custom_upstream_transport"})
 		fail(c, 502, "Custom provider request failed.")
 		return
 	}
@@ -527,6 +613,7 @@ func (a *App) customProvider(c *gin.Context, conn Connection, keyID, accountID, 
 	if stream {
 		c.Status(response.StatusCode)
 		var captured bytes.Buffer
+		var streamReadErr error
 		reader := make([]byte, 32<<10)
 		for {
 			n, readErr := response.Body.Read(reader)
@@ -539,20 +626,31 @@ func (a *App) customProvider(c *gin.Context, conn Connection, keyID, accountID, 
 				}
 			}
 			if readErr != nil {
+				streamReadErr = readErr
 				break
 			}
 		}
 		usage := usageFromSSE(captured.Bytes(), model)
+		if streamReadErr != nil && streamReadErr != io.EOF && usage.ResponseStatus == "completed" {
+			usage.ResponseStatus = "incomplete"
+		}
 		a.logCustomRequest(requestID, started, conn, keyID, accountID, model, response.StatusCode, "SSE", usage)
 		return
 	}
 	responseBody, readErr := io.ReadAll(io.LimitReader(response.Body, 128<<20))
 	if readErr != nil {
-		a.logRequest(RequestLog{ID: requestID, At: now(), ConnectionID: conn.ID, KeyID: keyID, AccountID: accountID, Model: model, Provider: conn.Provider, Transport: "HTTP", Status: 502, DurationMs: time.Since(started).Milliseconds(), ErrorCode: "custom_upstream_read"})
+		a.logRequest(RequestLog{ID: requestID, At: now(), ConnectionID: conn.ID, KeyID: keyID, AccountID: accountID, Model: model, Provider: conn.Provider, Transport: "HTTP", Status: 502, DurationMs: time.Since(started).Milliseconds(), ResponseStatus: "incomplete", ErrorCode: "custom_upstream_read"})
 		fail(c, 502, "Could not read custom provider response.")
 		return
 	}
 	usage := usageFromJSON(responseBody, model)
+	if usage.ResponseStatus == "" {
+		if response.StatusCode >= 400 {
+			usage.ResponseStatus = "failed"
+		} else {
+			usage.ResponseStatus = "completed"
+		}
+	}
 	a.logCustomRequest(requestID, started, conn, keyID, accountID, model, response.StatusCode, "HTTP", usage)
 	c.Status(response.StatusCode)
 	_, _ = c.Writer.Write(responseBody)
@@ -561,12 +659,16 @@ func (a *App) customProvider(c *gin.Context, conn Connection, keyID, accountID, 
 type customAllowedModelsKey struct{}
 
 func (a *App) logCustomRequest(id string, started time.Time, conn Connection, keyID, accountID, model string, status int, transport string, usage customUsage) {
-	entry := RequestLog{ID: id, At: now(), ConnectionID: conn.ID, KeyID: keyID, AccountID: accountID, Model: model, Provider: conn.Provider, Transport: transport, Status: status, DurationMs: time.Since(started).Milliseconds()}
+	entry := RequestLog{ID: id, At: now(), ConnectionID: conn.ID, KeyID: keyID, AccountID: accountID, Model: model, Provider: conn.Provider, Transport: transport, Status: status, ResponseStatus: usage.ResponseStatus, DurationMs: time.Since(started).Milliseconds()}
 	if usage.Model != "" {
 		entry.Model = usage.Model
 	}
 	if status >= 400 {
 		entry.ErrorCode = "custom_upstream_error"
+	} else if usage.ResponseStatus == "incomplete" {
+		entry.ErrorCode = "custom_upstream_incomplete"
+	} else if usage.ResponseStatus == "failed" {
+		entry.ErrorCode = "custom_upstream_failed"
 	}
 	if usage.Tokens != nil {
 		entry.Tokens = usage.Tokens

@@ -112,6 +112,7 @@ export interface RequestLog {
   keyName?: string;
   model: string | null;
   status: number;
+  responseStatus?: "completed" | "incomplete" | "failed" | "unknown";
   durationMs: number;
   accountId?: string;
   accountName?: string;

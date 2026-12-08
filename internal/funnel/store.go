@@ -90,6 +90,7 @@ type RequestLog struct {
 	KeyName           string    `json:"keyName,omitempty"`
 	Model             string    `json:"model"`
 	Status            int       `json:"status"`
+	ResponseStatus    string    `json:"responseStatus,omitempty"`
 	DurationMs        int64     `json:"durationMs"`
 	ParentID          string    `json:"parentId,omitempty"`
 	AccountID         string    `json:"accountId,omitempty"`
