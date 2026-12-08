@@ -12,13 +12,15 @@ Imports go straight into the encrypted store and are usable without a restart. R
 
 Gemini, Vertex AI, Grok and the other CLIProxyAPI providers appear under **Unsupported** and cannot be connected.
 
-### Adding a custom connection
+### Adding a custom provider
 
-Choose **Connections → Add custom provider** for an OpenAI-compatible upstream. Enter the base URL and upstream bearer key. The connection name, provider identifiers, OpenCode package, wire API, model list and model limits are optional advanced settings with OpenAI-compatible defaults. An empty model override automatically loads the complete catalog from the upstream `/models` endpoint. The upstream key is stored only in the encrypted state file; it is never returned by the dashboard state API.
+**Connections → Add custom provider** connects an OpenAI-compatible service. Enter its base URL and an API key. The model list is read from the service's `/models` endpoint; if it has none, list the models under **Advanced settings**. The refresh button on the card reads the list again.
 
-Custom connections have no subscription quota windows, but can contain multiple encrypted upstream API-key accounts. Add, pause, resume or remove them from the connection's **API keys** tab. Requests using the whole account pool rotate through enabled accounts; a client key can also be restricted to selected custom accounts. In **Advanced settings**, both streaming and non-streaming Responses are enabled by default; disable the mode the upstream does not support. Usage and request history record the account that actually handled each request.
+**Advanced settings** also choose the API the connection serves (Responses or Chat Completions), turn off streaming or non-streaming requests the service rejects, and set the values used in the generated client configs.
 
-**Setup** provides generated Codex TOML and OpenCode JSON. Both are editable before copying, so client-specific options can be adjusted without changing the connection's forwarding policy.
+**Manage → API keys** adds, pauses and removes upstream keys. A connection always keeps at least one. Requests rotate through the active keys, and a client key can be limited to some of them. Upstream keys are stored only in the encrypted state and are never shown again. Custom providers have no quotas, sign-in or routing settings.
+
+Estimated cost uses OpenAI's published price when the model ID is a GPT model, including `openai/`-prefixed IDs. The service may charge something else. Other models are recorded as unpriced.
 
 ## Quotas
 

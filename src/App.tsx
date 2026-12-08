@@ -38,6 +38,7 @@ import { QuotaManagement } from "./quota.tsx";
 import { monthlyCost } from "./billing.tsx";
 import { PrivacyButton, PrivateText } from "./privacy.tsx";
 import { ConnectionDetails, ConnectionForm, KeyForm } from "./forms.tsx";
+import { CustomConnections } from "./custom.tsx";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -114,7 +115,6 @@ const unsupportedProviders: {
   { name: "Kimi", logo: "kimi-icon.svg" },
   { name: "Devin", logo: "devin.svg" },
   { name: "Meta", logo: "meta.svg" },
-  { name: "OpenAI compatible" },
 ];
 
 const signedOut = (c: PublicConnection) =>
@@ -170,7 +170,10 @@ function Dashboard({ tab }: { tab: Tab }) {
   }, [authenticated]);
   const connections = state.connections;
   const connected = connections.filter((c) => c.accounts.length > 0);
-  const accounts = connected.flatMap((c) => c.accounts);
+  const custom = connections.filter((c) => c.provider === "custom");
+  // Only subscription accounts report quotas, so only they are listed and refreshed.
+  const subscriptions = connected.filter((c) => c.provider !== "custom");
+  const accounts = subscriptions.flatMap((c) => c.accounts);
   const providerEntries = providers.map((provider) => {
     const connection = connections.find((c) => c.provider === provider);
     return {
@@ -197,7 +200,7 @@ function Dashboard({ tab }: { tab: Tab }) {
   async function refresh() {
     await action("refresh", async () => {
       const results = await Promise.allSettled(
-        connections
+        subscriptions
           .filter((c) => c.enabled)
           .map((c) =>
             api<PublicConnection>(`/connections/${c.id}/sync`, "POST"),
@@ -308,9 +311,9 @@ function Dashboard({ tab }: { tab: Tab }) {
             />
           )}
           {tab === "pool" &&
-            (connected.length ? (
+            (subscriptions.length ? (
               <UsageOverview
-                connections={connected}
+                connections={subscriptions}
                 onReconnect={(c) => setAccountProvider(c.provider)}
                 onSignIn={(account, provider) => {
                   setReauth(account);
@@ -335,13 +338,15 @@ function Dashboard({ tab }: { tab: Tab }) {
                 }
               />
             ) : (
-              <Empty className="min-h-80 border">
-                <EmptyHeader>
-                  <EmptyTitle>No usage yet</EmptyTitle>
-                </EmptyHeader>
-              </Empty>
+              !connected.length && (
+                <Empty className="min-h-80 border">
+                  <EmptyHeader>
+                    <EmptyTitle>No usage yet</EmptyTitle>
+                  </EmptyHeader>
+                </Empty>
+              )
             ))}
-          {tab === "quota" && <QuotaManagement connections={connected} />}
+          {tab === "quota" && <QuotaManagement connections={subscriptions} />}
           {tab === "connections" && (
             <div className="flex min-w-0 flex-col gap-6">
               {[true, false].map((enabled) => {
@@ -521,6 +526,16 @@ function Dashboard({ tab }: { tab: Tab }) {
                   </section>
                 );
               })}
+              <CustomConnections
+                connections={custom}
+                busy={busy}
+                onAction={action}
+                onManage={(c) => setDetailsId(c.id)}
+                onRemove={(c) =>
+                  setRemove({ type: "connections", id: c.id, name: c.name })
+                }
+                onSaved={reload}
+              />
               <section
                 aria-label="Unsupported providers"
                 className="flex min-w-0 flex-col gap-3"

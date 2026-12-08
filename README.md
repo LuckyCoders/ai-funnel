@@ -9,7 +9,7 @@ It runs as one Go service. The backend embeds [CLIProxyAPI v8.1.12](https://gith
 ## Features
 
 - **Codex and Claude accounts.** Sign in with OAuth, paste an auth or setup token, or import `~/.codex/auth.json` or Claude Code's `.credentials.json`. Other CLIProxyAPI providers are listed as unsupported.
-- **Custom connections.** Add any OpenAI-compatible Responses or Chat Completions upstream, keep one or more bearer credentials encrypted as API-key accounts, discover or enter its model catalog, and expose it as a scoped client connection.
+- **Custom providers.** Forward to any OpenAI-compatible Responses or Chat Completions service with its own API keys. Keys stay in the encrypted store, requests rotate through them, and client keys scope access the same way as for Codex and Claude.
 - **Quota tracking.** Each account shows its 5-hour, weekly and model-specific windows with reset times, refreshed every two minutes. Banked Codex and Claude resets can be redeemed manually or automatically before they expire.
 - **Eight routing strategies** per provider, with sticky sessions and a preference for accounts whose window resets soonest. The default is capacity weighted. See [routing](docs/routing.md).
 - **Scoped API keys.** Limit a key to providers, accounts and models, set a daily request cap or expiry, and edit any of it later without changing the key value. Codex keys can be restricted to subscription allowance only. Archived keys keep their history and can be restored.
@@ -64,7 +64,7 @@ The service reads `.env` on startup and logs where the dashboard key is stored, 
 1. Open the dashboard and enter the dashboard key.
 2. Go to **Connections** and choose **Add account** on the Codex or Claude card.
 3. Pick an account source: **OAuth** opens the provider sign-in, **Auth token** takes a pasted token, **JSON file** imports a credential file. If OAuth ends on an unreachable localhost page, paste that full callback URL into the dialog.
-4. For an OpenAI-compatible service, choose **Add custom provider**, enter its base URL and bearer key, then save it. The model catalog is discovered automatically; wire and client-profile settings are available under **Advanced settings**.
+4. For an OpenAI-compatible service, choose **Add custom provider** and enter its base URL and API key. The model list is read from the service.
 5. Go to **API keys**, choose **Add key**, select the connections and models it may use, and copy the key. Key values are shown once.
 
 Repeat step 2 for every account you want in the pool. Imports apply immediately without a restart. [Accounts and keys](docs/accounts-and-keys.md) covers each source and every key option.
@@ -98,49 +98,29 @@ OpenAI-compatible clients can use `https://funnel.example.com/providers/codex/co
 
 ### Custom provider
 
-After adding a custom connection, its setup dialog shows a URL such as:
+A custom connection's **Manage → Setup** tab shows its base URL, such as:
 
 ```text
 https://funnel.example.com/providers/custom/custom-.../v1
 ```
 
-Use that URL with the provider's normal OpenAI-compatible client settings. For a Codex Responses client, the configuration is:
+Point any OpenAI-compatible client at that URL with a client key. The service swaps in one of the connection's upstream API keys and forwards the request unchanged to the upstream's `/responses` or `/chat/completions` endpoint, whichever API the connection is set to.
+
+The same tab generates a Codex `config.toml` for Responses connections and an OpenCode `opencode.json` for both:
 
 ```toml
 model_provider = "ai-funnel"
 model = "gpt-4.1"
-model_context_window = 128000
 
 [model_providers.ai-funnel]
-name = "ai-funnel"
+name = "Example"
 base_url = "https://funnel.example.com/providers/custom/custom-.../v1"
 wire_api = "responses"
 env_key = "AI_FUNNEL_KEY"
 requires_openai_auth = false
 ```
 
-The client sends the ai-funnel key; ai-funnel adds the encrypted upstream bearer key and forwards the request to the configured `/responses` or `/chat/completions` endpoint.
-
-The same Setup dialog can generate an OpenCode profile. It uses the configured OpenCode provider ID, npm package, model display name and context/output limits:
-
-```json
-{
-  "$schema": "https://opencode.ai/config.json",
-  "model": "openai_compatible/gpt-4.1",
-  "provider": {
-    "openai_compatible": {
-      "npm": "@ai-sdk/openai",
-      "name": "OpenAI-compatible provider",
-      "options": {
-        "baseURL": "https://funnel.example.com/providers/custom/custom-.../v1",
-        "apiKey": "$AI_FUNNEL_KEY"
-      }
-    }
-  }
-}
-```
-
-Both generated snippets are editable in the Setup dialog before copying. Editing the snippet changes only the copied client configuration; upstream routing fields are changed with **Edit provider**.
+Codex only speaks the Responses API, so a Chat Completions connection gets the OpenCode config alone. The provider IDs, OpenCode npm package and model limits in these snippets come from the connection's **Advanced settings**.
 
 ### Claude Code
 

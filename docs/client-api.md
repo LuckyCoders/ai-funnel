@@ -8,7 +8,7 @@ Each provider keeps its native request and response format. Paths are relative t
 | OpenAI compatible | `/providers/codex/codex/v1`                |
 | Claude Code       | `/providers/claude/claude`                 |
 
-Custom connections use `/providers/custom/<connection-id>/v1`. The connection ID is shown in its **Setup** dialog and is intentionally separate from the upstream provider name.
+A custom provider uses `/providers/custom/<connection-id>/v1`. Its **Manage → Setup** tab shows the full URL.
 
 Authenticate with `Authorization: Bearer <client key>` or `x-api-key: <client key>`. **Manage → Setup** on each connection shows the full URLs and a client snippet.
 
@@ -24,7 +24,7 @@ Authenticate with `Authorization: Bearer <client key>` or `x-api-key: <client ke
 
 Codex WebSockets need `supports_websockets = true` in the Codex provider config. OpenAI-compatible clients on the `/v1` URL should keep WebSocket transport off.
 
-Custom connections are configured in **Connections → Add custom provider**. The base URL and upstream bearer key are required. The base URL may include a `/v1` path; ai-funnel appends `/models` for automatic discovery and the selected `/responses` or `/chat/completions` endpoint for inference. A manual model list remains available as an advanced override. The Setup dialog generates Codex TOML and OpenCode JSON and allows either snippet to be edited before copying.
+A custom provider serves one API, Responses or Chat Completions, plus `/models`. Requests and responses pass through unchanged, so there is no format translation and no retry on another key. See [adding a custom provider](accounts-and-keys.md#adding-a-custom-provider).
 
 Every WebSocket turn rechecks the key, model, daily cap, account access, routing and subscription policy. If a key edit or routing change excludes the socket's pinned account, further turns are rejected. Reconnect to select an account under the updated policy.
 
@@ -38,6 +38,6 @@ Upstream, large Codex HTTP requests are sent with zstd and large Claude Messages
 
 ## Request policy
 
-Before dispatch, the service checks the key's providers, accounts, models, expiry, pause state and daily cap. The SDK selector limits every retry to the permitted provider and accounts, so a key can never borrow credentials from another provider or a larger account pool. Custom connections rotate through their enabled encrypted API-key accounts, or use only the accounts selected in the client-key grant. Their capability flags reject unsupported streaming or non-streaming modes before the upstream call. Daily caps reserve requests atomically.
+Before dispatch, the service checks the key's providers, accounts, models, expiry, pause state and daily cap. The SDK selector limits every retry to the permitted provider and accounts, so a key can never borrow credentials from another provider or a larger account pool. A custom provider rotates through its active API keys, or only those the client key allows, and rejects models outside its list and request modes it has turned off before calling the upstream. Daily caps reserve requests atomically.
 
 Raw CLIProxyAPI inference and management endpoints are blocked. SDK management calls run inside the process. The only management routes exposed are the scoped [T3 Code usage hub](accounts-and-keys.md#t3-code-usage-hub) endpoints.
