@@ -21,7 +21,7 @@ import { api, relative } from "./api";
 import { KeyForm } from "./forms";
 import { PrivateText } from "./privacy";
 import { CopyButton, ErrorMessage, ProviderIcon } from "./ui";
-import { compact, costLabel, money, UsageMetrics } from "./metrics";
+import { compact, usageCostLabel, UsageMetrics } from "./metrics";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -550,12 +550,6 @@ export function KeyUsageSummary({
       cost: totals ? (totals.cost.min + totals.cost.max) / 2 : 0,
     };
   });
-  const costText = (totals?: UsageTotals) => {
-    if (!totals) return money(0);
-    if (totals.unpriced && totals.unpriced === totals.requests)
-      return "Unpriced";
-    return `${costLabel({ ...totals.cost, priced: true })}${totals.unpriced ? " +" : ""}`;
-  };
   return (
     <section
       aria-label="Lifetime API key usage"
@@ -623,7 +617,9 @@ export function KeyUsageSummary({
               </span>,
               entry.key.name,
               entry[kind],
-              kind === "cost" ? costText(entry.totals) : compact(entry.tokens),
+              kind === "cost"
+                ? usageCostLabel(entry.totals)
+                : compact(entry.tokens),
               kind === "tokens"
                 ? entry.tokens.toLocaleString()
                 : entry.totals?.unpriced
@@ -682,7 +678,7 @@ export function KeyUsageSummary({
                       "Archived keys",
                       archived.reduce((sum, entry) => sum + entry[kind], 0),
                       kind === "cost"
-                        ? costText(archivedTotals)
+                        ? usageCostLabel(archivedTotals)
                         : compact(archivedTotals?.tokens.total ?? 0),
                       "Combined usage of archived keys",
                     )}

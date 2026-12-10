@@ -147,6 +147,7 @@ export interface UsageTotals {
   requests: number;
   unpriced: number;
 }
+export type AccountUsage = Record<string, Record<string, UsageTotals>>;
 export interface DailyUsage extends UsageTotals {
   day: string;
   hour?: string;

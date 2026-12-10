@@ -127,7 +127,7 @@ export function Dialog({
         if (!open) onClose();
       }}
     >
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
+      <DialogContent className="funnel-scrollbar max-h-[90dvh] overflow-y-auto overscroll-contain sm:max-w-xl">
         <DialogHeader className="pr-8">
           <DialogTitle>
             <PrivateText>{title}</PrivateText>

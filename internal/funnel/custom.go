@@ -182,13 +182,20 @@ func customModels(ctx context.Context, conn Connection) ([]string, error) {
 		Data []struct {
 			ID string `json:"id"`
 		} `json:"data"`
+		// Codex's own catalog, such as another Funnel's backend-api/codex URL.
+		Models []struct {
+			Slug string `json:"slug"`
+		} `json:"models"`
 	}
 	if response.StatusCode != 200 || json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&data) != nil {
 		return nil, fmt.Errorf("model catalog unavailable")
 	}
-	ids := make([]string, len(data.Data))
-	for i, model := range data.Data {
-		ids[i] = model.ID
+	var ids []string
+	for _, model := range data.Data {
+		ids = append(ids, model.ID)
+	}
+	for _, model := range data.Models {
+		ids = append(ids, model.Slug)
 	}
 	if ids = normalizeCustomModels(ids); len(ids) == 0 {
 		return nil, fmt.Errorf("model catalog is empty")
@@ -524,7 +531,7 @@ func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID
 	}
 	responseModel, tier, tokens := readCustomUsage(captured.Bytes(), b.Stream)
 	if tokens != nil {
-		cost := estimateCost(conn.Provider, cmp.Or(responseModel, model), tier, *tokens)
+		cost := estimateCost(conn.Provider, cmp.Or(responseModel, model), tier, *tokens, entry.At)
 		entry.Tokens, entry.Cost = tokens, &cost
 	} else if response.StatusCode < 300 {
 		// Chat Completions streams report usage only when the client asks for

@@ -5,6 +5,7 @@ import type {
   DailyUsage,
   Settings,
   UsageTotals,
+  AccountUsage,
 } from "./types.ts";
 export type State = {
   connections: PublicConnection[];
@@ -14,6 +15,7 @@ export type State = {
   daily?: Record<string, DailyUsage>;
   hourly?: Record<string, DailyUsage>;
   keyUsage?: Record<string, UsageTotals>;
+  accountUsage?: AccountUsage;
   trackingAt?: string | null;
   settings?: Settings;
 };

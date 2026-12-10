@@ -1,6 +1,7 @@
 package funnel
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -101,6 +102,22 @@ func TestCustomConnection(t *testing.T) {
 			t.Fatalf("usage: %+v %+v", r.Tokens, r.Cost)
 		}
 	}
+	for _, id := range []string{first, conn.Accounts[1].ID} {
+		usage := d.AccountUsage[conn.ID][id]
+		if usage.Requests != 1 || usage.Tokens.Total != 1500 || usage.Cost.Min <= 0 || usage.Unpriced != 0 {
+			t.Fatalf("upstream key %s usage: %+v", id, usage)
+		}
+	}
+	if status, body := call("GET", "/api/state", store.Admin, ""); status != 200 || strings.Contains(body, "sk-up") {
+		t.Fatalf("dashboard state: %d %s", status, body)
+	} else {
+		var state struct {
+			AccountUsage map[string]map[string]UsageTotals `json:"accountUsage"`
+		}
+		if err := json.Unmarshal([]byte(body), &state); err != nil || state.AccountUsage[conn.ID][first].Requests != 1 {
+			t.Fatalf("dashboard upstream usage: %+v %v", state.AccountUsage, err)
+		}
+	}
 
 	// The key's grant and the connection's API limit what a client may call.
 	for name, request := range map[string]struct {
@@ -134,6 +151,10 @@ func TestCustomConnection(t *testing.T) {
 	if status, _ := call("POST", base+"responses", "sk-client", `{"model":"gpt-6.1-sol"}`); status != 503 {
 		t.Fatalf("paused pool served a request: %d", status)
 	}
+	usage := store.read().AccountUsage[conn.ID]
+	if usage[first].Requests != 1 || usage[conn.Accounts[0].ID].Requests != 2 {
+		t.Fatalf("upstream key removal or pause lost usage: %+v", usage)
+	}
 }
 
 func TestCustomSettings(t *testing.T) {
@@ -155,5 +176,37 @@ func TestCustomSettings(t *testing.T) {
 		if settings.apply(&conn) == nil {
 			t.Errorf("%s was accepted", name)
 		}
+	}
+}
+
+func TestCustomModelsAcceptsAiFunnelCatalog(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/models" {
+			t.Errorf("unexpected upstream path %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer sk-upstream" {
+			t.Errorf("upstream authorization = %q", got)
+			http.Error(w, "Invalid test credential", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"models":[{"slug":"gpt-6.2-sol"},{"slug":"gpt-6.2-astra"},{"slug":""}]}`))
+	}))
+	defer upstream.Close()
+
+	models, err := customModels(context.Background(), Connection{
+		BaseURL: upstream.URL,
+		CustomAccounts: []CustomAccount{{
+			ID:      "account",
+			APIKey:  "sk-upstream",
+			Enabled: true,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(models, ",") != "gpt-6.2-astra,gpt-6.2-sol" {
+		t.Fatalf("models = %v", models)
 	}
 }
