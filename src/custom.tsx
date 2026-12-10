@@ -310,33 +310,27 @@ export function CustomUsageOverview({
           </CardHeader>
           <CardContent className="min-w-0">
             <div className="min-w-0 overflow-hidden rounded-xl border">
-              <Table
-                aria-label={`${c.name} upstream keys`}
-                className="table-fixed"
-              >
+              <Table aria-label={`${c.name} upstream keys`}>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Upstream key</TableHead>
-                    <TableHead className="w-32 text-right">
-                      Estimated cost
-                    </TableHead>
+                    <TableHead className="text-right">Estimated cost</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {c.accounts.map((account) => {
                     const totals = usage?.[c.id]?.[account.id];
                     const requests = totals?.requests ?? 0;
+                    const unpriced = totals?.unpriced ?? 0;
                     return (
                       <TableRow key={account.id}>
-                        <TableCell className="whitespace-normal wrap-anywhere">
+                        <TableCell className="w-full whitespace-normal wrap-anywhere">
                           <div className="flex flex-col gap-1">
                             <span className="flex flex-wrap items-center gap-2">
                               <PrivateText>{account.name}</PrivateText>
-                              <Badge variant="secondary">
-                                {c.enabled && account.status === "active"
-                                  ? "Active"
-                                  : "Paused"}
-                              </Badge>
+                              {account.status !== "active" && (
+                                <Badge variant="secondary">Paused</Badge>
+                              )}
                             </span>
                             <span className="text-xs text-muted-foreground tabular-nums">
                               {compact(requests)}{" "}
@@ -345,12 +339,12 @@ export function CustomUsageOverview({
                             </span>
                           </div>
                         </TableCell>
-                        <TableCell className="text-right whitespace-normal tabular-nums">
+                        <TableCell className="text-right tabular-nums">
                           <div className="flex flex-col gap-1">
                             <span>{usageCostLabel(totals)}</span>
-                            {!!totals?.unpriced && (
+                            {unpriced > 0 && unpriced < requests && (
                               <span className="text-xs text-muted-foreground">
-                                {totals.unpriced} unpriced
+                                {unpriced} unpriced
                               </span>
                             )}
                           </div>
@@ -363,7 +357,7 @@ export function CustomUsageOverview({
             </div>
           </CardContent>
           <CardFooter className="text-xs text-muted-foreground">
-            Recorded totals · API price estimates in USD
+            All time · API price estimates in USD
           </CardFooter>
         </Card>
       ))}

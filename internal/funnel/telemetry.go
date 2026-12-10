@@ -140,7 +140,7 @@ func (d *diskState) reprice() bool {
 		if r.Tokens == nil || r.Cost == nil || r.Cost.Priced {
 			continue
 		}
-		cost := estimateCostAt(r.Provider, r.Cost.Model, r.Cost.Tier, *r.Tokens, r.At)
+		cost := estimateCost(r.Provider, r.Cost.Model, r.Cost.Tier, *r.Tokens, r.At)
 		if !cost.Priced {
 			continue
 		}
@@ -160,12 +160,10 @@ func (d *diskState) reprice() bool {
 			v.Unpriced--
 			d.KeyUsage[r.KeyID] = v
 		}
-		if accounts := d.AccountUsage[r.ConnectionID]; accounts != nil {
-			if v, ok := accounts[r.AccountID]; ok {
-				v.addCost(cost)
-				v.Unpriced--
-				accounts[r.AccountID] = v
-			}
+		if v, ok := d.AccountUsage[r.ConnectionID][r.AccountID]; ok {
+			v.addCost(cost)
+			v.Unpriced--
+			d.AccountUsage[r.ConnectionID][r.AccountID] = v
 		}
 	}
 	return changed
@@ -241,7 +239,7 @@ func (a *App) HandleUsage(_ context.Context, r sdkusage.Record) {
 	if tier == "" {
 		tier = r.ServiceTier
 	}
-	cost := estimateCostAt(r.Provider, model, tier, tokens, at)
+	cost := estimateCost(r.Provider, model, tier, tokens, at)
 	status := 200
 	if r.Failed {
 		status = r.Fail.StatusCode

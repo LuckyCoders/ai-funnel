@@ -48,11 +48,8 @@ var prices = map[string]rate{
 	"claude-haiku-3-5":  {.8, 4, .08, 1, 1.6},
 }
 
-func estimateCost(provider, model, tier string, t Tokens) Cost {
-	return estimateCostAt(provider, model, tier, t, now())
-}
-
-func estimateCostAt(provider, model, tier string, t Tokens, at time.Time) Cost {
+// at is when the request was made, for prices that change on a date.
+func estimateCost(provider, model, tier string, t Tokens, at time.Time) Cost {
 	c := Cost{Model: model, Tier: tier, Version: "2026-11-11"}
 	name := strings.TrimSpace(strings.Split(model, "(")[0])
 	name = strings.TrimSuffix(name, "-latest")
@@ -90,16 +87,12 @@ func estimateCostAt(provider, model, tier string, t Tokens, at time.Time) Cost {
 	switch tier {
 	case "", "auto", "default", "standard":
 	case "flex", "batch":
-		if provider == "codex" {
-			if gpt62 && tier == "flex" {
-				c.Note = "Unverified service tier"
-				return c
-			}
-			multiplier = .5
-		} else {
+		// OpenAI adds no Flex price for new models, starting with GPT-6.2.
+		if provider != "codex" || gpt62 && tier == "flex" {
 			c.Note = "Unverified service tier"
 			return c
 		}
+		multiplier = .5
 	case "priority", "fast":
 		if provider == "codex" {
 			multiplier = 2
