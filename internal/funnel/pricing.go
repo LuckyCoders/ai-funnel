@@ -1,16 +1,23 @@
 package funnel
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // USD per million tokens, verified 2026-11-11 against the linked vendor tables.
 // Persist the estimate with the request so later price edits do not rewrite history.
 // Requests that had no price yet are the exception: reprice fills those in at startup.
 const openAIPrices = "https://developers.openai.com/api/docs/pricing"
 const claudePrices = "https://platform.claude.com/docs/en/about-claude/pricing"
+const pricingAsOf = "2026-12-10"
 
 type rate struct{ input, output, read, writeMin, writeMax float64 }
 
 var prices = map[string]rate{
+	// GPT-6.2 rates and Ultrafast promotion verified on 2026-12-10.
+	"gpt-6.2-sol":       {2, 10, .1, 2.5, 5},
+	"gpt-6.2-astra":     {8, 40, .4, 10, 20},
 	"gpt-6-sol":         {2, 10, .2, 2.5, 5},
 	"gpt-5.6-terra":     {2, 12, .2, 2.5, 5},
 	"gpt-5.6-luna":      {.2, 1.2, .02, .25, .5},
@@ -42,6 +49,10 @@ var prices = map[string]rate{
 }
 
 func estimateCost(provider, model, tier string, t Tokens) Cost {
+	return estimateCostAt(provider, model, tier, t, now())
+}
+
+func estimateCostAt(provider, model, tier string, t Tokens, at time.Time) Cost {
 	c := Cost{Model: model, Tier: tier, Version: "2026-11-11"}
 	name := strings.TrimSpace(strings.Split(model, "(")[0])
 	name = strings.TrimSuffix(name, "-latest")
@@ -58,6 +69,10 @@ func estimateCost(provider, model, tier string, t Tokens) Cost {
 	// Dated model snapshots use their family's published price.
 	if i := strings.LastIndex(name, "-20"); i > 0 && len(name[i+1:]) == 8 {
 		name = name[:i]
+	}
+	gpt62 := name == "gpt-6.2-sol" || name == "gpt-6.2-astra"
+	if gpt62 {
+		c.Version = pricingAsOf
 	}
 	p, ok := prices[name]
 	if !ok {
@@ -76,6 +91,10 @@ func estimateCost(provider, model, tier string, t Tokens) Cost {
 	case "", "auto", "default", "standard":
 	case "flex", "batch":
 		if provider == "codex" {
+			if gpt62 && tier == "flex" {
+				c.Note = "Unverified service tier"
+				return c
+			}
 			multiplier = .5
 		} else {
 			c.Note = "Unverified service tier"
@@ -93,6 +112,10 @@ func estimateCost(provider, model, tier string, t Tokens) Cost {
 	case "ultrafast":
 		if provider == "codex" {
 			multiplier = 6
+			// GPT-6.2's 3x promotion ends after February 28, Pacific time.
+			if gpt62 && at.Before(time.Date(2027, time.March, 1, 8, 0, 0, 0, time.UTC)) {
+				multiplier = 3
+			}
 		} else {
 			c.Note = "Unverified service tier"
 			return c

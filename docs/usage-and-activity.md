@@ -8,7 +8,7 @@ The backend uses the SDK's non-overlapping token accounting. Daily totals are st
 
 ## Cost estimates
 
-Each request is priced when it completes, using the [OpenAI](https://developers.openai.com/api/docs/pricing) and [Claude](https://platform.claude.com/docs/en/about-claude/pricing) public API price tables as checked on 11 November 2026. The price version is stored with the request, and later price changes do not alter it. Long-context and supported service-tier rates apply. Codex auto-review requests are free and count as $0.
+Each request is priced when it completes, using the [OpenAI](https://developers.openai.com/api/docs/pricing) and [Claude](https://platform.claude.com/docs/en/about-claude/pricing) public API price tables as checked on 11 November 2026, with GPT-6.2 Sol and Astra added on 10 December 2026. Their published OpenAI prices also apply to custom upstreams, including `openai/`-prefixed and dated model IDs. The price version is stored with the request, and later price changes do not alter it. Long-context and supported service-tier rates apply. GPT-6.2 Ultrafast uses its 3× promotional rate through 28 February 2027 Pacific time, then 6×, based on the request's timestamp. Codex auto-review requests are free and count as $0.
 
 Unknown models and unclassified usage stay unpriced and are counted separately. Once a release adds a model's price, the next start prices that model's requests still in the request log and adds them to the totals. Unpriced requests already evicted from the log stay unpriced in the daily totals. The SDK usage record does not say which cache-write retention was used, so those estimates show a range between the short and long retention prices. Estimates exclude subscription fees and separate tool charges.
 
@@ -17,6 +17,8 @@ Unknown models and unclassified usage stay unpriced and are counted separately. 
 The **API keys** page compares lifetime cost and tokens per key. These totals are stored independently of the request log and survive log eviction. Upgrading backfilled totals from the retained request history; requests evicted before that cannot be attributed to keys.
 
 Each key's **Usage** tab graphs its own daily and hourly tokens and cost, stored the same way as the Usage page's totals. History from before per-key graphs existed starts at the oldest request still in the request log, so a key's All time graph can begin later than its lifetime total.
+
+The **Usage** page also lists each custom provider and its upstream keys below the graphs. Each key shows its status, recorded request and token totals, and estimated API-equivalent cost in USD. These totals cover all recorded history, independently of the graph period, and survive restarts and request-log eviction. Existing installations backfill from retained requests; older evicted requests cannot be assigned to upstream keys. Unknown prices or missing token usage are shown as unpriced. The upstream service may bill at different rates.
 
 ## Activity
 
@@ -30,4 +32,4 @@ The service keeps the latest 10,000 request records.
 
 ## Privacy mode
 
-Account emails are blurred by default throughout the dashboard. The eye button in the header toggles this, and the choice is stored in the browser.
+Account emails throughout the dashboard and upstream base URLs on the Connections cards are blurred by default. The eye button in the header toggles this, and the choice is stored in the browser.

@@ -11,8 +11,9 @@ import {
   PlayIcon,
   Refresh01Icon,
 } from "@hugeicons/core-free-icons";
-import type { PublicConnection } from "./types.ts";
+import type { AccountUsage, PublicConnection } from "./types.ts";
 import { api } from "./api.ts";
+import { compact, usageCostLabel } from "./metrics.tsx";
 import { Dialog, ErrorMessage, ProviderIcon } from "./ui.tsx";
 import { PrivateText } from "./privacy.tsx";
 import { cn } from "@/lib/utils";
@@ -22,6 +23,7 @@ import {
   Card,
   CardAction,
   CardContent,
+  CardDescription,
   CardFooter,
   CardHeader,
   CardTitle,
@@ -51,6 +53,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 
 const wireApis = {
@@ -198,7 +208,7 @@ export function CustomConnections({
                     <span className="text-muted-foreground">models</span>
                   </span>
                   <span className="min-w-0 truncate text-muted-foreground">
-                    <PrivateText>{c.baseUrl ?? ""}</PrivateText>
+                    <PrivateText whole>{c.baseUrl ?? ""}</PrivateText>
                   </span>
                 </div>
               </CardContent>
@@ -269,6 +279,95 @@ export function CustomConnections({
         />
       )}
     </section>
+  );
+}
+
+export function CustomUsageOverview({
+  connections,
+  usage,
+}: {
+  connections: PublicConnection[];
+  usage?: AccountUsage;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-5">
+      {connections.map((c) => (
+        <Card key={c.id} size="sm" role="region" aria-label={`${c.name} usage`}>
+          <CardHeader>
+            <CardTitle>
+              <span className="flex min-w-0 items-center gap-2">
+                <ProviderIcon provider="custom" small />
+                <span className="min-w-0 wrap-anywhere">
+                  <PrivateText>{c.name}</PrivateText>
+                </span>
+                {!c.enabled && <Badge variant="secondary">Paused</Badge>}
+              </span>
+            </CardTitle>
+            <CardDescription>
+              {wireApiName(c)} · {c.models.length}{" "}
+              {c.models.length === 1 ? "model" : "models"}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="min-w-0">
+            <div className="min-w-0 overflow-hidden rounded-xl border">
+              <Table
+                aria-label={`${c.name} upstream keys`}
+                className="table-fixed"
+              >
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Upstream key</TableHead>
+                    <TableHead className="w-32 text-right">
+                      Estimated cost
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {c.accounts.map((account) => {
+                    const totals = usage?.[c.id]?.[account.id];
+                    const requests = totals?.requests ?? 0;
+                    return (
+                      <TableRow key={account.id}>
+                        <TableCell className="whitespace-normal wrap-anywhere">
+                          <div className="flex flex-col gap-1">
+                            <span className="flex flex-wrap items-center gap-2">
+                              <PrivateText>{account.name}</PrivateText>
+                              <Badge variant="secondary">
+                                {c.enabled && account.status === "active"
+                                  ? "Active"
+                                  : "Paused"}
+                              </Badge>
+                            </span>
+                            <span className="text-xs text-muted-foreground tabular-nums">
+                              {compact(requests)}{" "}
+                              {requests === 1 ? "request" : "requests"} ·{" "}
+                              {compact(totals?.tokens.total ?? 0)} tokens
+                            </span>
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right whitespace-normal tabular-nums">
+                          <div className="flex flex-col gap-1">
+                            <span>{usageCostLabel(totals)}</span>
+                            {!!totals?.unpriced && (
+                              <span className="text-xs text-muted-foreground">
+                                {totals.unpriced} unpriced
+                              </span>
+                            )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          </CardContent>
+          <CardFooter className="text-xs text-muted-foreground">
+            Recorded totals · API price estimates in USD
+          </CardFooter>
+        </Card>
+      ))}
+    </div>
   );
 }
 

@@ -23,7 +23,7 @@ func TestUsageAccountingAndDeduplication(t *testing.T) {
 	})
 	a := &App{store: store, core: core.NewManager(store, nil, nil)}
 	// OpenAI cached input and reasoning output are subsets, not extra tokens.
-	r := sdkusage.Record{RequestID: "execution", APIKey: a.usageIdentity("key", "codex", "HTTP", "parent"), Provider: "codex", Model: "gpt-6.1-sol", RequestedAt: now(), Detail: sdkusage.Detail{InputTokens: 1000, CachedTokens: 800, CacheReadTokens: 800, OutputTokens: 100, ReasoningTokens: 40, TotalTokens: 1100}}
+	r := sdkusage.Record{RequestID: "execution", APIKey: a.usageIdentity("key", "codex", "HTTP", "parent"), Provider: "codex", AuthID: "account", Model: "gpt-6.1-sol", RequestedAt: now(), Detail: sdkusage.Detail{InputTokens: 1000, CachedTokens: 800, CacheReadTokens: 800, OutputTokens: 100, ReasoningTokens: 40, TotalTokens: 1100}}
 	a.logRequest(RequestLog{ID: "parent"})
 	a.HandleUsage(context.Background(), r)
 	a.HandleUsage(context.Background(), r)
@@ -49,6 +49,9 @@ func TestUsageAccountingAndDeduplication(t *testing.T) {
 	if usage := d.KeyUsage["key"]; usage.Requests != 1 || usage.Tokens.Total != 1100 || math.Abs(usage.Cost.Min-cost.Min) > 1e-10 {
 		t.Fatalf("per-key totals lost usage or counted duplicates: %+v", usage)
 	}
+	if usage := d.AccountUsage["codex"]["account"]; usage.Requests != 1 || usage.Tokens.Total != 1100 || math.Abs(usage.Cost.Min-cost.Min) > 1e-10 {
+		t.Fatalf("account totals lost usage or counted duplicates: %+v", usage)
+	}
 	// Finishing an authorized request after its key was revoked must still count.
 	_ = store.change(func(d *diskState) error { delete(d.Keys, "key"); return nil })
 	r.RequestID = "after-revocation"
@@ -58,6 +61,9 @@ func TestUsageAccountingAndDeduplication(t *testing.T) {
 	}
 	if usage := store.read().KeyUsage["key"]; usage.Requests != 2 || usage.Tokens.Total != 2200 {
 		t.Fatal("in-flight key usage was lost after key revocation")
+	}
+	if usage := store.read().AccountUsage["codex"]["account"]; usage.Requests != 2 || usage.Tokens.Total != 2200 {
+		t.Fatal("in-flight account usage was lost after key revocation")
 	}
 	foreign := &App{usageOwner: "another-runtime", store: store, core: a.core}
 	r.RequestID = "foreign"
@@ -97,7 +103,7 @@ func TestUnpricedRequestsArePricedOnRestart(t *testing.T) {
 	}
 	a := &App{store: store, core: core.NewManager(store, nil, nil)}
 	at := now()
-	a.HandleUsage(context.Background(), sdkusage.Record{RequestID: "early", APIKey: a.usageIdentity("key", "claude", "HTTP", "parent"), Provider: "claude", Model: "claude-next", RequestedAt: at, Detail: sdkusage.Detail{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100}})
+	a.HandleUsage(context.Background(), sdkusage.Record{RequestID: "early", APIKey: a.usageIdentity("key", "claude", "HTTP", "parent"), Provider: "claude", AuthID: "account", Model: "claude-next", RequestedAt: at, Detail: sdkusage.Detail{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100}})
 	if err := store.change(func(d *diskState) error {
 		// Priced under an older table; a restart must not rewrite it.
 		d.Requests = append(d.Requests, RequestLog{ID: "kept", At: at, Provider: "claude", Tokens: &Tokens{Input: 1000, Total: 1000}, Cost: &Cost{Min: .5, Max: .5, Priced: true, Model: "claude-opus-5-5"}})
@@ -127,6 +133,7 @@ func TestUnpricedRequestsArePricedOnRestart(t *testing.T) {
 			"daily":      d.Daily[at.Format("2006-01-02")+"|claude"].UsageTotals,
 			"hourly":     d.Hourly[at.Truncate(time.Hour).Format(time.RFC3339)+"|claude"].UsageTotals,
 			"key":        d.KeyUsage["key"],
+			"account":    d.AccountUsage["claude"]["account"],
 			"key daily":  d.KeyDaily[at.Format("2006-01-02")+"|claude|key"].UsageTotals,
 			"key hourly": d.KeyHourly[at.Truncate(time.Hour).Format(time.RFC3339)+"|claude|key"].UsageTotals,
 		} {

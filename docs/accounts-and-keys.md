@@ -16,6 +16,8 @@ Gemini, Vertex AI, Grok and the other CLIProxyAPI providers appear under **Unsup
 
 **Connections → Add custom provider** connects an OpenAI-compatible service. Enter its base URL and an upstream key, the credential that service issued you. The model list is read from the service's `/models` endpoint; if it has none, list the models under **Advanced settings**. The refresh button on the card reads the list again.
 
+For another ai-funnel, use the provider's complete API base URL from **Manage → Setup** and a client key created on that instance. Codex accepts both `/providers/codex/codex/backend-api/codex` and `/providers/codex/codex/v1`; another custom provider uses `/providers/custom/<connection-id>/v1`. Discovery reads model IDs. The instance's root URL, accounts, quotas, API type and model limits are not discovered automatically.
+
 **Advanced settings** also choose the API the connection serves (Responses or Chat Completions), turn off streaming or non-streaming requests the service rejects, and set the values used in the generated client configs.
 
 **Manage → Upstream keys** adds, pauses and removes them. A connection always keeps at least one. Requests rotate through the active keys, and a client key can be limited to some of them. Upstream keys are stored only in the encrypted state and are never shown again. Custom providers have no quotas, sign-in or routing settings.
