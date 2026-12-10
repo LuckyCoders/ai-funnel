@@ -24,6 +24,8 @@ To use another Funnel as an upstream, enter the base URL its **Manage → Setup*
 
 Estimated cost uses OpenAI's published price when the model ID is a GPT model, including `openai/`-prefixed IDs. The service may charge something else. Other models are recorded as unpriced, and so is a request whose response reports no token usage. Chat Completions streams only report usage when the client sends `stream_options.include_usage`.
 
+Activity lists a streamed response as an error when it fails or stops early, even though the client already received a 200. `custom upstream error` means the service reported a failure in the stream. `custom upstream interrupted` means the stream stopped before the service finished it. If the client disconnected first, the status is 499 and the error is `client closed request`. A response cut short by its output limit still counts as a success.
+
 ## Quotas
 
 **Manage** on a connection opens two tabs. **Accounts** lists its accounts and lets you pause, resume or archive each one. **Setup** shows the base URL and client configuration. **Refresh** reads quotas from each provider, and background reads run every two minutes. Quotas the provider does not report stay unknown. A failed read keeps the previous value with its timestamp. The dashboard reloads cached metadata every 30 seconds.

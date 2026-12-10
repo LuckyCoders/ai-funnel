@@ -98,8 +98,8 @@ func TestCustomConnection(t *testing.T) {
 	}
 	for _, r := range d.Requests {
 		// Cached input and reasoning output are subsets, not extra tokens.
-		if r.Tokens == nil || *r.Tokens != (Tokens{Input: 1000, CacheRead: 200, Output: 200, Reasoning: 100, Total: 1500}) || !r.Cost.Priced {
-			t.Fatalf("usage: %+v %+v", r.Tokens, r.Cost)
+		if r.Status != 200 || r.Tokens == nil || *r.Tokens != (Tokens{Input: 1000, CacheRead: 200, Output: 200, Reasoning: 100, Total: 1500}) || !r.Cost.Priced {
+			t.Fatalf("status %d, usage: %+v %+v", r.Status, r.Tokens, r.Cost)
 		}
 	}
 	for _, id := range []string{first, conn.Accounts[1].ID} {
@@ -154,6 +154,24 @@ func TestCustomConnection(t *testing.T) {
 	usage := store.read().AccountUsage[conn.ID]
 	if usage[first].Requests != 1 || usage[conn.Accounts[0].ID].Requests != 2 {
 		t.Fatalf("upstream key removal or pause lost usage: %+v", usage)
+	}
+}
+
+func TestCustomStreamEnd(t *testing.T) {
+	for name, test := range map[string]struct{ body, end string }{
+		// One event may spread its data over several lines.
+		"multiline event":  {"event: response.completed\r\ndata: {\"type\":\"response.completed\",\"response\":{\r\ndata: \"model\":\"gpt-6.1-sol\",\"usage\":{\"total_tokens\":20}}}\r\n\r\n", "done"},
+		"chat completions": {"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n", "done"},
+		"stopped early":    {"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n", ""},
+		"failed":           {"data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n", "failed"},
+		"chat error chunk": {"data: {\"error\":{\"code\":\"server_error\"},\"choices\":[{\"delta\":{},\"finish_reason\":\"error\"}]}\n\ndata: [DONE]\n\n", "failed"},
+		// A client never sees an event the stream cut off before its blank line.
+		"cut before blank line": {"data: {\"type\":\"response.completed\",\"response\":{}}\n", ""},
+	} {
+		model, _, tokens, end := readCustomUsage([]byte(test.body), true)
+		if end != test.end || name == "multiline event" && (model != "gpt-6.1-sol" || tokens == nil || tokens.Total != 20) {
+			t.Errorf("%s: end %q, model %q, tokens %+v", name, end, model, tokens)
+		}
 	}
 }
 

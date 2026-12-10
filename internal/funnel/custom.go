@@ -356,9 +356,11 @@ func (a *App) customRoute(c *gin.Context, conn Connection, parts []string, m str
 	return true
 }
 
-// customUsage is the token usage in a Responses or Chat Completions body.
-// The two APIs name the same counts differently.
+// customUsage is what a Responses or Chat Completions body reports about
+// itself. The two APIs name the same counts differently.
 type customUsage struct {
+	// A Responses stream event's type. The last one says how it ended.
+	Type        string `json:"type"`
 	Model       string `json:"model"`
 	ServiceTier string `json:"service_tier"`
 	Usage       *struct {
@@ -374,6 +376,13 @@ type customUsage struct {
 	} `json:"usage"`
 	// Responses stream events wrap the response object.
 	Response *customUsage `json:"response"`
+	// A Chat Completions stream ends each choice with a finish reason.
+	Choices []struct {
+		FinishReason string `json:"finish_reason"`
+	} `json:"choices"`
+	// Services such as OpenRouter report a mid-stream Chat Completions
+	// failure as a chunk with an error object.
+	Error any `json:"error"`
 }
 
 type customTokenDetails struct {
@@ -382,11 +391,23 @@ type customTokenDetails struct {
 }
 
 // readCustomUsage returns the model, service tier and tokens a response
-// reported. A stream reports them in its data events, the tokens near the end.
-func readCustomUsage(body []byte, stream bool) (model, tier string, tokens *Tokens) {
+// reported, and how it ended: "done", "failed", or empty when a stream stopped
+// before saying. A stream reports these in its data events, the last two last.
+func readCustomUsage(body []byte, stream bool) (model, tier string, tokens *Tokens, end string) {
 	read := func(data []byte) {
 		var v customUsage
 		_ = json.Unmarshal(data, &v)
+		// An incomplete response stopped at its output limit or a content
+		// filter, as a Chat Completions finish reason of length does. It ended.
+		ended := string(bytes.TrimSpace(data)) == "[DONE]" || v.Type == "response.completed" || v.Type == "response.incomplete"
+		for _, choice := range v.Choices {
+			ended = ended || choice.FinishReason != ""
+		}
+		if v.Type == "response.failed" || v.Type == "error" || v.Error != nil {
+			end = "failed"
+		} else if ended {
+			end = cmp.Or(end, "done")
+		}
 		if v.Response != nil {
 			v = *v.Response
 		}
@@ -405,11 +426,20 @@ func readCustomUsage(body []byte, stream bool) (model, tier string, tokens *Toke
 	}
 	if !stream {
 		read(body)
-		return
+		return model, tier, tokens, "done"
 	}
-	for _, line := range bytes.Split(body, []byte("\n")) {
-		if data, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:")); ok {
-			read(data)
+	// An event ends at a blank line and may spread its data over several
+	// lines. Clients drop an event cut off before its blank line, and so does
+	// this. The text after the last newline is not a whole line.
+	lines := bytes.Split(body, []byte("\n"))
+	var event []byte
+	for _, line := range lines[:len(lines)-1] {
+		line = bytes.TrimSpace(line)
+		if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+			event = append(append(event, data...), '\n')
+		} else if len(line) == 0 {
+			read(event)
+			event = nil
 		}
 	}
 	return
@@ -452,7 +482,7 @@ func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID
 	started := time.Now()
 	entry := RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID, Model: model, Provider: conn.Provider, Transport: "HTTP"}
 	defer func() {
-		entry.Status, entry.DurationMs = c.Writer.Status(), time.Since(started).Milliseconds()
+		entry.Status, entry.DurationMs = cmp.Or(entry.Status, c.Writer.Status()), time.Since(started).Milliseconds()
 		a.logRequest(entry)
 	}()
 	if path == "/v1/models" {
@@ -501,9 +531,6 @@ func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID
 		return
 	}
 	defer response.Body.Close()
-	if response.StatusCode >= 400 {
-		entry.ErrorCode = "custom_upstream_error"
-	}
 	for key, values := range response.Header {
 		switch key {
 		case "Content-Length", "Transfer-Encoding", "Connection", "Set-Cookie":
@@ -517,19 +544,34 @@ func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID
 	}
 	// Forward as it arrives, keeping a copy to read the usage from.
 	var captured bytes.Buffer
+	var readErr error
 	chunk := make([]byte, 32<<10)
-	for {
-		n, err := response.Body.Read(chunk)
+	for readErr == nil {
+		var n int
+		n, readErr = response.Body.Read(chunk)
 		if n > 0 {
 			captured.Write(chunk[:n])
 			_, _ = c.Writer.Write(chunk[:n])
 			c.Writer.Flush()
 		}
-		if err != nil {
-			break
+	}
+	responseModel, tier, tokens, end := readCustomUsage(captured.Bytes(), b.Stream)
+	// The client already has its 200 when a response fails after it, but the
+	// log records the failure, as it does for the SDK's providers.
+	switch {
+	case response.StatusCode >= 400:
+		entry.ErrorCode = "custom_upstream_error"
+	case end == "failed":
+		entry.Status, entry.ErrorCode = 502, "custom_upstream_error"
+	// A stream has ended once its last event arrives, and a client may hang up
+	// before the upstream closes it. A JSON body has ended only at EOF.
+	case end != "done" || !b.Stream && readErr != io.EOF:
+		entry.Status, entry.ErrorCode = 502, "custom_upstream_interrupted"
+		if c.Request.Context().Err() != nil {
+			// The client left before the response ended.
+			entry.Status, entry.ErrorCode = 499, "client_closed_request"
 		}
 	}
-	responseModel, tier, tokens := readCustomUsage(captured.Bytes(), b.Stream)
 	if tokens != nil {
 		cost := estimateCost(conn.Provider, cmp.Or(responseModel, model), tier, *tokens, entry.At)
 		entry.Tokens, entry.Cost = tokens, &cost
