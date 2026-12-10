@@ -722,7 +722,7 @@ test("usage orders reported limits and persists email privacy", async ({
   const codex = page.getByRole("region", { name: "Codex usage", exact: true });
   const email = codex.getByText("device@example.com", { exact: true });
   await expect(
-    page.getByRole("button", { name: "Show emails" }),
+    page.getByRole("button", { name: "Show private details" }),
   ).toHaveAttribute("aria-pressed", "true");
   await expect(email).toHaveCSS("filter", /blur\(/);
   await expect(email.locator("..")).not.toHaveAttribute("title");
@@ -772,14 +772,14 @@ test("usage orders reported limits and persists email privacy", async ({
     .filter({ hasText: "3 banked" });
   await expect(claudeResets).toContainText("2 × Use by");
   await expect(claudeResets).toContainText("1 × No expiry");
-  await page.getByRole("button", { name: "Show emails" }).click();
+  await page.getByRole("button", { name: "Show private details" }).click();
   await expect(email).toHaveCSS("filter", "none");
   await page.reload();
   await expect(
-    page.getByRole("button", { name: "Hide emails" }),
+    page.getByRole("button", { name: "Hide private details" }),
   ).toHaveAttribute("aria-pressed", "false");
   await expect(email).toHaveCSS("filter", "none");
-  await page.getByRole("button", { name: "Hide emails" }).click();
+  await page.getByRole("button", { name: "Hide private details" }).click();
   await page.reload();
   await expect(email).toHaveCSS("filter", /blur\(/);
 });
@@ -1720,4 +1720,113 @@ test("a custom provider can be added, edited and removed", async ({ page }) => {
   await renamed.getByRole("button", { name: "Remove Local models" }).click();
   await page.getByRole("button", { name: "Remove connection" }).click();
   await expect(custom.getByRole("region")).toHaveCount(0);
+});
+
+test("usage lists each custom provider and its upstream keys", async ({
+  page,
+}) => {
+  const account = (id: string, name: string, status = "active") => ({
+    id,
+    name,
+    email: "",
+    plan: "Upstream key",
+    status,
+    quotas: [],
+  });
+  const totals = (
+    requests: number,
+    total: number,
+    min: number,
+    max = min,
+    unpriced = 0,
+  ) => ({
+    requests,
+    unpriced,
+    tokens: { input: total, total },
+    cost: { min, max },
+  });
+  const common = {
+    provider: "custom",
+    archivedAccounts: [],
+    createdAt: new Date().toISOString(),
+    wireApi: "responses",
+    supportsStreaming: true,
+    supportsNonStreaming: true,
+  };
+  await page.route("**/api/session", (route) =>
+    route.fulfill({ json: { authenticated: true } }),
+  );
+  await page.route("**/api/state", (route) =>
+    route.fulfill({
+      json: {
+        keys: [],
+        requests: [],
+        accountUsage: {
+          "custom-remote": {
+            primary: totals(3, 2500, 0.12),
+            backup: totals(2, 1000, 0.02, 0.03, 1),
+          },
+          "custom-local": { primary: totals(1, 3000, 0, 0, 1) },
+        },
+        connections: [
+          {
+            ...common,
+            id: "custom-remote",
+            name: "Remote funnel",
+            enabled: true,
+            baseUrl: "https://remote.example.com/providers/codex/codex/v1",
+            models: ["gpt-6.2-sol", "gpt-6.2-astra"],
+            accounts: [
+              account("primary", "Primary upstream key"),
+              account("backup", "Backup key", "paused"),
+              account("unused", "Unused key"),
+            ],
+          },
+          {
+            ...common,
+            id: "custom-local",
+            name: "Local gateway",
+            enabled: false,
+            baseUrl: "https://local.example.com/v1",
+            models: ["llama"],
+            accounts: [account("primary", "Primary upstream key")],
+          },
+        ],
+      },
+    }),
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/usage");
+  // The same upstream key ID in two connections keeps separate totals.
+  const remote = page.getByRole("region", { name: "Remote funnel usage" });
+  const row = (region: typeof remote, name: string) =>
+    region.getByRole("row").filter({ hasText: name });
+  await expect(row(remote, "Primary upstream key")).toContainText(
+    "3 requests · 2.5K tokens",
+  );
+  await expect(row(remote, "Primary upstream key")).toContainText("$0.12");
+  await expect(row(remote, "Backup key")).toContainText("Paused");
+  await expect(row(remote, "Backup key")).toContainText("$0.02 to $0.03 +");
+  await expect(row(remote, "Backup key")).toContainText("1 unpriced");
+  await expect(row(remote, "Unused key")).toContainText(
+    "0 requests · 0 tokens",
+  );
+  await expect(row(remote, "Unused key")).toContainText("$0.00");
+  const local = page.getByRole("region", { name: "Local gateway usage" });
+  await expect(local).toContainText("Paused");
+  await expect(row(local, "Primary upstream key")).toContainText(
+    "1 request · 3K tokens",
+  );
+  await expect(row(local, "Primary upstream key")).toContainText("Unpriced");
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  // Privacy mode hides upstream base URLs on Connections.
+  await page.getByRole("link", { name: "Connections", exact: true }).click();
+  const url = page.getByText("https://local.example.com/v1", { exact: true });
+  await expect(url).toHaveCSS("filter", /blur\(/);
+  await page.getByRole("button", { name: "Show private details" }).click();
+  await expect(url).toHaveCSS("filter", "none");
 });

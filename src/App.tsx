@@ -38,7 +38,7 @@ import { QuotaManagement } from "./quota.tsx";
 import { monthlyCost } from "./billing.tsx";
 import { PrivacyButton, PrivateText } from "./privacy.tsx";
 import { ConnectionDetails, ConnectionForm, KeyForm } from "./forms.tsx";
-import { CustomConnections } from "./custom.tsx";
+import { CustomConnections, CustomUsageOverview } from "./custom.tsx";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -346,6 +346,12 @@ function Dashboard({ tab }: { tab: Tab }) {
                 </Empty>
               )
             ))}
+          {tab === "pool" && custom.length > 0 && (
+            <CustomUsageOverview
+              connections={custom}
+              usage={state.accountUsage}
+            />
+          )}
           {tab === "quota" && <QuotaManagement connections={subscriptions} />}
           {tab === "connections" && (
             <div className="flex min-w-0 flex-col gap-6">

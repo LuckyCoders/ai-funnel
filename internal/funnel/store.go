@@ -143,6 +143,8 @@ type diskState struct {
 	Daily    map[string]DailyUsage  `json:"daily,omitempty"`
 	Hourly   map[string]DailyUsage  `json:"hourly"`
 	KeyUsage map[string]UsageTotals `json:"keyUsage"`
+	// Recorded totals per connection and upstream account, including custom keys.
+	AccountUsage map[string]map[string]UsageTotals `json:"accountUsage"`
 	// Per-key day and hour buckets. Lifetime totals stay in KeyUsage.
 	KeyDaily   map[string]DailyUsage `json:"keyDaily"`
 	KeyHourly  map[string]DailyUsage `json:"keyHourly"`
@@ -361,6 +363,13 @@ func NewStore(dir, admin string) (*Store, error) {
 			if r.KeyID != "" && r.Tokens != nil && r.Cost != nil {
 				s.state.addKeyUsage(r.KeyID, *r.Tokens, *r.Cost)
 			}
+		}
+	}
+	if s.state.AccountUsage == nil {
+		upgraded = true
+		s.state.AccountUsage = map[string]map[string]UsageTotals{}
+		for _, r := range s.state.Requests {
+			s.state.addAccountUsage(r)
 		}
 	}
 	// Prices ship with the binary, so a restart is when new ones can apply.

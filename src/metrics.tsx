@@ -11,6 +11,7 @@ import {
   type Cost,
   type Provider,
   type PublicConnection,
+  type UsageTotals,
 } from "./types";
 import { ProviderIcon } from "./ui.tsx";
 import { ResetTimeline } from "./timeline.tsx";
@@ -59,6 +60,11 @@ export function costLabel(c?: Cost) {
     high = money(c.max, 4);
   }
   return `${low} to ${high}`;
+}
+export function usageCostLabel(totals?: UsageTotals) {
+  if (!totals) return money(0);
+  if (totals.unpriced && totals.unpriced === totals.requests) return "Unpriced";
+  return `${costLabel({ ...totals.cost, priced: true })}${totals.unpriced ? " +" : ""}`;
 }
 export const buckets = [
   "input",
@@ -449,7 +455,7 @@ export function UsageMetrics({
                       <p>Cache writes: short-to-long retention range</p>
                     )}
                     <p className="text-muted-foreground">
-                      Prices · Oct 29, 2026
+                      Public API price estimates
                     </p>
                     <div className="flex gap-3">
                       <a

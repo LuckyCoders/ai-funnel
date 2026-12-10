@@ -140,7 +140,7 @@ func (d *diskState) reprice() bool {
 		if r.Tokens == nil || r.Cost == nil || r.Cost.Priced {
 			continue
 		}
-		cost := estimateCost(r.Provider, r.Cost.Model, r.Cost.Tier, *r.Tokens)
+		cost := estimateCost(r.Provider, r.Cost.Model, r.Cost.Tier, *r.Tokens, r.At)
 		if !cost.Priced {
 			continue
 		}
@@ -160,6 +160,11 @@ func (d *diskState) reprice() bool {
 			v.Unpriced--
 			d.KeyUsage[r.KeyID] = v
 		}
+		if v, ok := d.AccountUsage[r.ConnectionID][r.AccountID]; ok {
+			v.addCost(cost)
+			v.Unpriced--
+			d.AccountUsage[r.ConnectionID][r.AccountID] = v
+		}
 	}
 	return changed
 }
@@ -174,7 +179,23 @@ func (d *diskState) recordUsage(r RequestLog) {
 		s.add(r)
 	}
 	d.addKeyUsage(r.KeyID, *r.Tokens, *r.Cost)
+	d.addAccountUsage(r)
 	d.pruneHourly()
+}
+
+func (d *diskState) addAccountUsage(r RequestLog) {
+	if r.ConnectionID == "" || r.AccountID == "" || r.Tokens == nil || r.Cost == nil {
+		return
+	}
+	if d.AccountUsage == nil {
+		d.AccountUsage = map[string]map[string]UsageTotals{}
+	}
+	if d.AccountUsage[r.ConnectionID] == nil {
+		d.AccountUsage[r.ConnectionID] = map[string]UsageTotals{}
+	}
+	v := d.AccountUsage[r.ConnectionID][r.AccountID]
+	v.add(*r.Tokens, *r.Cost)
+	d.AccountUsage[r.ConnectionID][r.AccountID] = v
 }
 
 func (d *diskState) addKeyUsage(keyID string, tokens Tokens, cost Cost) {
@@ -218,7 +239,7 @@ func (a *App) HandleUsage(_ context.Context, r sdkusage.Record) {
 	if tier == "" {
 		tier = r.ServiceTier
 	}
-	cost := estimateCost(r.Provider, model, tier, tokens)
+	cost := estimateCost(r.Provider, model, tier, tokens, at)
 	status := 200
 	if r.Failed {
 		status = r.Fail.StatusCode

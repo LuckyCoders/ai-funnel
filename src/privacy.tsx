@@ -24,7 +24,7 @@ export const usePrivacy = create<{
 export function PrivacyButton() {
   const enabled = usePrivacy((state) => state.enabled);
   const toggle = usePrivacy((state) => state.toggle);
-  const label = enabled ? "Show emails" : "Hide emails";
+  const label = enabled ? "Show private details" : "Hide private details";
   return (
     <Button
       variant={enabled ? "secondary" : "ghost"}
@@ -39,13 +39,20 @@ export function PrivacyButton() {
   );
 }
 
-export function PrivateText({ children }: { children: string }) {
+export function PrivateText({
+  children,
+  whole = false,
+}: {
+  children: string;
+  whole?: boolean;
+}) {
   const enabled = usePrivacy((state) => state.enabled);
-  return children.split(/(\S*@\S*)/g).map((part, index) =>
-    part.includes("@") ? (
+  const parts = whole ? [children] : children.split(/(\S*@\S*)/g);
+  return parts.map((part, index) =>
+    whole || part.includes("@") ? (
       <span
         key={index}
-        data-slot="private-email"
+        data-slot={whole ? "private-text" : "private-email"}
         aria-hidden={enabled || undefined}
         className={cn(enabled && "blur-sm select-none")}
       >
