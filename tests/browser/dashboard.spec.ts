@@ -1802,20 +1802,22 @@ test("usage lists each custom provider and its upstream keys", async ({
   const row = (region: typeof remote, name: string) =>
     region.getByRole("row").filter({ hasText: name });
   await expect(row(remote, "Primary upstream key")).toContainText(
-    "3 requests · 2.5K tokens$0.12",
+    "3 requests · 2.5K tokens",
   );
+  await expect(row(remote, "Primary upstream key")).toContainText("$0.12");
   await expect(row(remote, "Backup key")).toContainText("Paused");
-  await expect(row(remote, "Backup key")).toContainText(
-    "$0.02 to $0.03 +1 unpriced",
-  );
+  await expect(row(remote, "Backup key")).toContainText("$0.02 to $0.03 +");
+  await expect(row(remote, "Backup key")).toContainText("1 unpriced");
   await expect(row(remote, "Unused key")).toContainText(
-    "0 requests · 0 tokens$0.00",
+    "0 requests · 0 tokens",
   );
+  await expect(row(remote, "Unused key")).toContainText("$0.00");
   const local = page.getByRole("region", { name: "Local gateway usage" });
   await expect(local).toContainText("Paused");
   await expect(row(local, "Primary upstream key")).toContainText(
-    "1 request · 3K tokensUnpriced",
+    "1 request · 3K tokens",
   );
+  await expect(row(local, "Primary upstream key")).toContainText("Unpriced");
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
