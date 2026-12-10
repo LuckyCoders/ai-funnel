@@ -58,6 +58,7 @@ type Connection struct {
 	// Request modes the upstream accepts.
 	SupportsStreaming    bool `json:"supportsStreaming,omitempty"`
 	SupportsNonStreaming bool `json:"supportsNonStreaming,omitempty"`
+	SupportsWebSockets   bool `json:"supportsWebSockets,omitempty"`
 	// Upstream credentials. They never leave the encrypted state.
 	CustomAccounts []CustomAccount `json:"customAccounts,omitempty"`
 	// Only shape the client snippets in the Setup dialog. Empty uses the default.

@@ -20,6 +20,8 @@ To use another Funnel as an upstream, enter the base URL its **Manage → Setup*
 
 **Advanced settings** also choose the API the connection serves (Responses or Chat Completions), turn off streaming or non-streaming requests the service rejects, and set the values used in the generated client configs.
 
+For a Responses upstream that supports WebSocket, turn on **WebSockets** in Advanced settings. This requires streaming and defaults to off for existing connections. The Codex setup snippet then enables WebSocket transport. Access and request caps are checked again on every turn, including turns sent over an already open connection.
+
 **Manage → Upstream keys** adds, pauses and removes them. A connection always keeps at least one. Requests rotate through the active keys, and a client key can be limited to some of them. Upstream keys are stored only in the encrypted state and are never shown again. Custom providers have no quotas, sign-in or routing settings.
 
 Estimated cost uses OpenAI's published price when the model ID is a GPT model, including `openai/`-prefixed IDs. The service may charge something else. Other models are recorded as unpriced, and so is a request whose response reports no token usage. Chat Completions streams only report usage when the client sends `stream_options.include_usage`.

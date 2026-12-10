@@ -350,7 +350,9 @@ func (a *App) provider(c *gin.Context) {
 		return
 	}
 	provider, id, path := parts[0], parts[1], "/"+parts[2]
-	isWS := websocket.IsWebSocketUpgrade(c.Request) && provider == "codex" && c.Request.Method == "GET" && (path == "/v1/responses" || path == "/backend-api/codex/responses")
+	isWS := websocket.IsWebSocketUpgrade(c.Request) && c.Request.Method == "GET" &&
+		((provider == "codex" && (path == "/v1/responses" || path == "/backend-api/codex/responses")) ||
+			(provider == "custom" && path == "/v1/responses"))
 	if !isWS && !allowedPath(provider, path, c.Request.Method) {
 		fail(c, 404, "Provider route not available.")
 		return
@@ -394,7 +396,11 @@ func (a *App) provider(c *gin.Context) {
 		return
 	}
 	if isWS {
-		a.websocket(c, conn, grant, keyID)
+		if conn.isCustom() {
+			a.customWebsocket(c, conn, grant, keyID)
+		} else {
+			a.websocket(c, conn, grant, keyID)
+		}
 		return
 	}
 	if conn.isCustom() {
@@ -526,7 +532,17 @@ func (a *App) authorizeProvider(provider, id, value, model string, reserve bool,
 				message = "This model is not available on this connection."
 				return fmt.Errorf("denied")
 			}
-			account := pickCustomAccount(conn, grant.AccountIDs)
+			allowed := grant.AccountIDs
+			if expected != nil {
+				// Keep a duplex socket on its original upstream credential, while
+				// checking that the current grant still permits that account.
+				if len(expected.AccountIDs) != 1 || (allowed != nil && !contains(allowed, expected.AccountIDs[0])) {
+					status, message = 403, "Account access changed. Reconnect the WebSocket."
+					return fmt.Errorf("denied")
+				}
+				allowed = expected.AccountIDs
+			}
+			account := pickCustomAccount(conn, allowed)
 			if account == nil {
 				status = 503
 				message = "Assigned account unavailable."

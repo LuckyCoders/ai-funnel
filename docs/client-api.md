@@ -16,15 +16,17 @@ Authenticate with `Authorization: Bearer <client key>` or `x-api-key: <client ke
 
 ## Endpoints and transports
 
-| Provider | Endpoints                             | Transports                       |
-| -------- | ------------------------------------- | -------------------------------- |
-| Codex    | Responses, compact                    | HTTP, SSE, WebSockets end to end |
-| Claude   | Messages, count_tokens                | HTTP, SSE                        |
-| Custom   | Responses or Chat Completions, models | HTTP, SSE                        |
+| Provider | Endpoints                             | Transports                                   |
+| -------- | ------------------------------------- | -------------------------------------------- |
+| Codex    | Responses, compact                    | HTTP, SSE, WebSockets end to end             |
+| Claude   | Messages, count_tokens                | HTTP, SSE                                    |
+| Custom   | Responses or Chat Completions, models | HTTP, SSE; Responses WebSockets when enabled |
 
-Codex WebSockets need `supports_websockets = true` in the Codex provider config. OpenAI-compatible clients on the `/v1` URL should keep WebSocket transport off.
+Codex WebSockets need `supports_websockets = true` in the Codex provider config. For custom Responses connections, first enable **Advanced settings → WebSockets** after confirming that the upstream supports the transport. The Setup snippet then includes the correct flag. Custom Chat Completions connections use HTTP/SSE.
 
 A custom provider serves one API, Responses or Chat Completions, plus `/models`. Request and response bodies pass through unchanged, so there is no format translation and no retry on another key. Query strings and client headers other than `Accept` are not forwarded. A request that repeats its `model` or `stream` field, or spells one with capitals, is rejected. See [adding a custom provider](accounts-and-keys.md#adding-a-custom-provider).
+
+Custom Responses WebSockets connect to the upstream's `/responses` using its own account key. The connection stays pinned to that account, supports `response.create` and `response.append`, and forwards tool calls, incremental input and upstream events. If a later event omits its model, the previously authorized model is inserted explicitly. Only one turn runs at a time; wait for its terminal event before sending the next. A changed upstream URL or credential requires reconnecting. Each turn reserves the daily cap and records its own token usage. Client disconnects close the upstream socket; no other account or HTTP fallback is tried. `OpenAI-Beta` and `User-Agent` are the only client headers forwarded on this handshake.
 
 Every WebSocket turn rechecks the key, model, daily cap, account access, routing and subscription policy. If a key edit or routing change excludes the socket's pinned account, further turns are rejected. Reconnect to select an account under the updated policy.
 
