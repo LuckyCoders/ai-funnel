@@ -563,7 +563,9 @@ func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID
 		entry.ErrorCode = "custom_upstream_error"
 	case end == "failed":
 		entry.Status, entry.ErrorCode = 502, "custom_upstream_error"
-	case end != "done" || readErr != io.EOF:
+	// A stream has ended once its last event arrives, and a client may hang up
+	// before the upstream closes it. A JSON body has ended only at EOF.
+	case end != "done" || !b.Stream && readErr != io.EOF:
 		entry.Status, entry.ErrorCode = 502, "custom_upstream_interrupted"
 		if c.Request.Context().Err() != nil {
 			// The client left before the response ended.
