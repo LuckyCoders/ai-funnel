@@ -356,13 +356,14 @@ func (a *App) customRoute(c *gin.Context, conn Connection, parts []string, m str
 	return true
 }
 
-// customUsage is the token usage in a Responses or Chat Completions body.
-// The two APIs name the same counts differently.
+// customUsage is what a Responses or Chat Completions body reports about
+// itself. The two APIs name the same counts differently.
 type customUsage struct {
-	Model          string `json:"model"`
-	ServiceTier    string `json:"service_tier"`
-	ResponseStatus string `json:"-"`
-	Usage          *struct {
+	// A Responses stream event's type. The last one says how it ended.
+	Type        string `json:"type"`
+	Model       string `json:"model"`
+	ServiceTier string `json:"service_tier"`
+	Usage       *struct {
 		Input             int64              `json:"input_tokens"`
 		Prompt            int64              `json:"prompt_tokens"`
 		Output            int64              `json:"output_tokens"`
@@ -375,6 +376,10 @@ type customUsage struct {
 	} `json:"usage"`
 	// Responses stream events wrap the response object.
 	Response *customUsage `json:"response"`
+	// A Chat Completions stream ends each choice with a finish reason.
+	Choices []struct {
+		FinishReason string `json:"finish_reason"`
+	} `json:"choices"`
 }
 
 type customTokenDetails struct {
@@ -383,11 +388,23 @@ type customTokenDetails struct {
 }
 
 // readCustomUsage returns the model, service tier and tokens a response
-// reported. A stream reports them in its data events, the tokens near the end.
-func readCustomUsage(body []byte, stream bool) (model, tier string, tokens *Tokens) {
+// reported, and how it ended: "done", "failed", or empty when a stream stopped
+// before saying. A stream reports these in its data events, the last two last.
+func readCustomUsage(body []byte, stream bool) (model, tier string, tokens *Tokens, end string) {
 	read := func(data []byte) {
 		var v customUsage
 		_ = json.Unmarshal(data, &v)
+		// An incomplete response stopped at its output limit or a content
+		// filter, as a Chat Completions finish reason of length does. It ended.
+		ended := string(bytes.TrimSpace(data)) == "[DONE]" || v.Type == "response.completed" || v.Type == "response.incomplete"
+		for _, choice := range v.Choices {
+			ended = ended || choice.FinishReason != ""
+		}
+		if v.Type == "response.failed" || v.Type == "error" {
+			end = "failed"
+		} else if ended {
+			end = cmp.Or(end, "done")
+		}
 		if v.Response != nil {
 			v = *v.Response
 		}
@@ -406,104 +423,21 @@ func readCustomUsage(body []byte, stream bool) (model, tier string, tokens *Toke
 	}
 	if !stream {
 		read(body)
-		return
+		return model, tier, tokens, "done"
 	}
-	for _, data := range customSSEDataEvents(body) {
-		if data != "" && data != "[DONE]" {
-			read([]byte(data))
+	// An event ends at a blank line and may spread its data over several lines.
+	var event []byte
+	for _, line := range bytes.Split(body, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+			event = append(append(event, data...), '\n')
+		} else if len(line) == 0 {
+			read(event)
+			event = nil
 		}
 	}
+	read(event) // in case the last event has no blank line after it
 	return
-}
-
-// customSSEDataEvents reconstructs complete SSE events before JSON decoding.
-// One event may span multiple data: lines, which is common for Responses
-// usage events and cannot be decoded line by line.
-func customSSEDataEvents(body []byte) []string {
-	text := strings.ReplaceAll(strings.ReplaceAll(string(body), "\r\n", "\n"), "\r", "\n")
-	events := []string{}
-	for _, block := range strings.Split(text, "\n\n") {
-		data := []string{}
-		for _, line := range strings.Split(block, "\n") {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "data:") {
-				data = append(data, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
-			}
-		}
-		if len(data) > 0 {
-			events = append(events, strings.Join(data, "\n"))
-		}
-	}
-	return events
-}
-
-func customResponseStatus(value map[string]any) string {
-	switch strings.ToLower(strings.TrimSpace(str(value["type"]))) {
-	case "response.completed":
-		return "completed"
-	case "response.incomplete":
-		return "incomplete"
-	case "response.failed", "error":
-		return "failed"
-	}
-	if nested, ok := value["response"].(map[string]any); ok {
-		if status := customResponseStatus(nested); status != "" {
-			return status
-		}
-	}
-	switch strings.ToLower(strings.TrimSpace(str(value["status"]))) {
-	case "completed":
-		return "completed"
-	case "incomplete":
-		return "incomplete"
-	case "failed":
-		return "failed"
-	}
-	return ""
-}
-
-func customChatStreamFinished(value map[string]any) bool {
-	choices, ok := value["choices"].([]any)
-	if !ok {
-		return false
-	}
-	for _, item := range choices {
-		choice, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		if finish, exists := choice["finish_reason"]; exists && finish != nil && str(finish) != "" {
-			return true
-		}
-	}
-	return false
-}
-
-func customResponseStatusFromBody(body []byte, stream bool) string {
-	events := []string{string(body)}
-	if stream {
-		events = customSSEDataEvents(body)
-	}
-	status := ""
-	for _, data := range events {
-		if data == "[DONE]" {
-			status = "completed"
-			continue
-		}
-		var value map[string]any
-		if json.Unmarshal([]byte(data), &value) != nil {
-			continue
-		}
-		if next := customResponseStatus(value); next != "" {
-			status = next
-		} else if customChatStreamFinished(value) {
-			status = "completed"
-		}
-	}
-	if status == "" && stream {
-		status = "incomplete"
-	}
-	return status
 }
 
 // plainPolicyFields reports whether a request body names its model and stream
@@ -543,7 +477,7 @@ func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID
 	started := time.Now()
 	entry := RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID, Model: model, Provider: conn.Provider, Transport: "HTTP"}
 	defer func() {
-		entry.Status, entry.DurationMs = c.Writer.Status(), time.Since(started).Milliseconds()
+		entry.Status, entry.DurationMs = cmp.Or(entry.Status, c.Writer.Status()), time.Since(started).Milliseconds()
 		a.logRequest(entry)
 	}()
 	if path == "/v1/models" {
@@ -588,7 +522,6 @@ func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID
 	response, err := customHTTP.Do(request)
 	if err != nil {
 		entry.ErrorCode = "custom_upstream_transport"
-		entry.ResponseStatus = "failed"
 		fail(c, 502, "Custom provider request failed.")
 		return
 	}
@@ -608,36 +541,29 @@ func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID
 	var captured bytes.Buffer
 	var readErr error
 	chunk := make([]byte, 32<<10)
-	for {
-		n, err := response.Body.Read(chunk)
+	for readErr == nil {
+		var n int
+		n, readErr = response.Body.Read(chunk)
 		if n > 0 {
 			captured.Write(chunk[:n])
 			_, _ = c.Writer.Write(chunk[:n])
 			c.Writer.Flush()
 		}
-		if err != nil {
-			readErr = err
-			break
-		}
 	}
-	responseModel, tier, tokens := readCustomUsage(captured.Bytes(), b.Stream)
-	entry.ResponseStatus = customResponseStatusFromBody(captured.Bytes(), b.Stream)
-	if entry.ResponseStatus == "" {
-		if response.StatusCode >= 400 {
-			entry.ResponseStatus = "failed"
-		} else if !b.Stream {
-			entry.ResponseStatus = "completed"
-		}
-	}
-	if readErr != nil && readErr != io.EOF && entry.ResponseStatus == "completed" {
-		entry.ResponseStatus = "incomplete"
-	}
-	if response.StatusCode >= 400 {
+	responseModel, tier, tokens, end := readCustomUsage(captured.Bytes(), b.Stream)
+	// The client already has its 200 when a response fails after it, but the
+	// log records the failure, as it does for the SDK's providers.
+	switch {
+	case response.StatusCode >= 400:
 		entry.ErrorCode = "custom_upstream_error"
-	} else if entry.ResponseStatus == "incomplete" {
-		entry.ErrorCode = "custom_upstream_incomplete"
-	} else if entry.ResponseStatus == "failed" {
-		entry.ErrorCode = "custom_upstream_failed"
+	case end == "failed":
+		entry.Status, entry.ErrorCode = 502, "custom_upstream_error"
+	case end != "done" || readErr != io.EOF:
+		entry.Status, entry.ErrorCode = 502, "custom_upstream_interrupted"
+		if c.Request.Context().Err() != nil {
+			// The client left before the response ended.
+			entry.Status, entry.ErrorCode = 499, "client_closed_request"
+		}
 	}
 	if tokens != nil {
 		cost := estimateCost(conn.Provider, cmp.Or(responseModel, model), tier, *tokens, entry.At)

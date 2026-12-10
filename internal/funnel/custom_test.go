@@ -98,8 +98,8 @@ func TestCustomConnection(t *testing.T) {
 	}
 	for _, r := range d.Requests {
 		// Cached input and reasoning output are subsets, not extra tokens.
-		if r.Tokens == nil || *r.Tokens != (Tokens{Input: 1000, CacheRead: 200, Output: 200, Reasoning: 100, Total: 1500}) || !r.Cost.Priced {
-			t.Fatalf("usage: %+v %+v", r.Tokens, r.Cost)
+		if r.Status != 200 || r.Tokens == nil || *r.Tokens != (Tokens{Input: 1000, CacheRead: 200, Output: 200, Reasoning: 100, Total: 1500}) || !r.Cost.Priced {
+			t.Fatalf("status %d, usage: %+v %+v", r.Status, r.Tokens, r.Cost)
 		}
 	}
 	for _, id := range []string{first, conn.Accounts[1].ID} {
@@ -157,26 +157,18 @@ func TestCustomConnection(t *testing.T) {
 	}
 }
 
-func TestCustomUsageReassemblesMultilineResponsesSSE(t *testing.T) {
-	body := []byte("event: response.completed\n" +
-		"data: {\"type\":\"response.completed\",\"response\":{\n" +
-		"data: \"model\":\"gpt-6.1-sol\",\"status\":\"completed\",\n" +
-		"data: \"usage\":{\"input_tokens\":12,\"output_tokens\":8,\"total_tokens\":20}}}\n\n" +
-		"data: [DONE]\n\n")
-	model, _, tokens := readCustomUsage(body, true)
-	if model != "gpt-6.1-sol" || tokens == nil || tokens.Total != 20 {
-		t.Fatalf("multiline SSE usage was not reconstructed: model=%q tokens=%+v", model, tokens)
-	}
-	if status := customResponseStatusFromBody(body, true); status != "completed" {
-		t.Fatalf("multiline SSE completion was not detected: %q", status)
-	}
-}
-
-func TestCustomUsageMarksMissingTerminalSSEIncomplete(t *testing.T) {
-	body := []byte("event: response.output_text.delta\n" +
-		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n")
-	if status := customResponseStatusFromBody(body, true); status != "incomplete" {
-		t.Fatalf("missing terminal SSE event was not marked incomplete: %q", status)
+func TestCustomStreamEnd(t *testing.T) {
+	for name, test := range map[string]struct{ body, end string }{
+		// One event may spread its data over several lines.
+		"multiline event":  {"event: response.completed\r\ndata: {\"type\":\"response.completed\",\"response\":{\r\ndata: \"model\":\"gpt-6.1-sol\",\"usage\":{\"total_tokens\":20}}}\r\n\r\n", "done"},
+		"chat completions": {"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n", "done"},
+		"stopped early":    {"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n", ""},
+		"failed":           {"data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n", "failed"},
+	} {
+		model, _, tokens, end := readCustomUsage([]byte(test.body), true)
+		if end != test.end || name == "multiline event" && (model != "gpt-6.1-sol" || tokens == nil || tokens.Total != 20) {
+			t.Errorf("%s: end %q, model %q, tokens %+v", name, end, model, tokens)
+		}
 	}
 }
 
