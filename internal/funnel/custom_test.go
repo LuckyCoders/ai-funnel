@@ -164,6 +164,9 @@ func TestCustomStreamEnd(t *testing.T) {
 		"chat completions": {"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n", "done"},
 		"stopped early":    {"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n", ""},
 		"failed":           {"data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n", "failed"},
+		"chat error chunk": {"data: {\"error\":{\"code\":\"server_error\"},\"choices\":[{\"delta\":{},\"finish_reason\":\"error\"}]}\n\ndata: [DONE]\n\n", "failed"},
+		// A client never sees an event the stream cut off before its blank line.
+		"cut before blank line": {"data: {\"type\":\"response.completed\",\"response\":{}}\n", ""},
 	} {
 		model, _, tokens, end := readCustomUsage([]byte(test.body), true)
 		if end != test.end || name == "multiline event" && (model != "gpt-6.1-sol" || tokens == nil || tokens.Total != 20) {

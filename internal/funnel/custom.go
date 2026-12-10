@@ -380,6 +380,9 @@ type customUsage struct {
 	Choices []struct {
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
+	// Services such as OpenRouter report a mid-stream Chat Completions
+	// failure as a chunk with an error object.
+	Error any `json:"error"`
 }
 
 type customTokenDetails struct {
@@ -400,7 +403,7 @@ func readCustomUsage(body []byte, stream bool) (model, tier string, tokens *Toke
 		for _, choice := range v.Choices {
 			ended = ended || choice.FinishReason != ""
 		}
-		if v.Type == "response.failed" || v.Type == "error" {
+		if v.Type == "response.failed" || v.Type == "error" || v.Error != nil {
 			end = "failed"
 		} else if ended {
 			end = cmp.Or(end, "done")
@@ -425,9 +428,12 @@ func readCustomUsage(body []byte, stream bool) (model, tier string, tokens *Toke
 		read(body)
 		return model, tier, tokens, "done"
 	}
-	// An event ends at a blank line and may spread its data over several lines.
+	// An event ends at a blank line and may spread its data over several
+	// lines. Clients drop an event cut off before its blank line, and so does
+	// this. The text after the last newline is not a whole line.
+	lines := bytes.Split(body, []byte("\n"))
 	var event []byte
-	for _, line := range bytes.Split(body, []byte("\n")) {
+	for _, line := range lines[:len(lines)-1] {
 		line = bytes.TrimSpace(line)
 		if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
 			event = append(append(event, data...), '\n')
@@ -436,7 +442,6 @@ func readCustomUsage(body []byte, stream bool) (model, tier string, tokens *Toke
 			event = nil
 		}
 	}
-	read(event) // in case the last event has no blank line after it
 	return
 }
 
