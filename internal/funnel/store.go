@@ -409,10 +409,11 @@ func sameAccount(old, auth *core.Auth) bool {
 }
 
 // adoptAccount keeps the existing ID so key grants, billing and history stay
-// attached. A manual pause survives; a sign-out the SDK disabled does not.
+// attached. A manual pause survives; a sign-out or account hold the SDK
+// disabled does not.
 func adoptAccount(old, auth *core.Auth) {
 	auth.ID, auth.CreatedAt = old.ID, old.CreatedAt
-	auth.Disabled = old.Disabled && !core.HasDisabledInvalidGrantFailure(old)
+	auth.Disabled = old.Disabled && !core.HasDisabledInvalidGrantFailure(old) && !core.HasClaudeAccountOnHoldDisabled(old)
 }
 
 // The SDK uses this store for both OAuth login and refresh. No plaintext token files are created.
