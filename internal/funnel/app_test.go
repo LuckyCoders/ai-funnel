@@ -953,7 +953,7 @@ func TestEmbeddedService(t *testing.T) {
 			t.Fatal("catalog bypassed dashboard authentication", status)
 		}
 		status, b := request("GET", "/api/connections/codex/models", admin, "")
-		if status != 200 || !strings.Contains(string(b), model) {
+		if status != 200 || !strings.Contains(string(b), model) || !strings.Contains(string(b), "gpt-6.3-astra") {
 			t.Fatalf("provider catalog missing: %d %s", status, b)
 		}
 		status, _ = request("PATCH", endpoint, clientKey, `{"name":"Not authorized"}`)
