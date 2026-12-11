@@ -207,6 +207,7 @@ func NewRuntime(store *Store, host string, port int, publicURL, dist string, add
 	// plaintext beside the encrypted store. Its in-memory fallback is enough here.
 	cfg.KVStore.Disabled = true
 	sdkauth.RegisterTokenStore(store)
+	cliproxy.SetGlobalModelRegistryHook(codexModelShim{})
 	selection := &selector{inputs: store.routingInputs}
 	manager := core.NewManager(store, selection, nil)
 	selection.auths = manager.List
