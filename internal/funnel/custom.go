@@ -497,6 +497,7 @@ func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID
 			}
 		}
 		c.JSON(200, gin.H{"object": "list", "data": data})
+		entry.Tokens, entry.Cost = modelDiscoveryUsage()
 		return
 	}
 	if (path == "/v1/responses") != (conn.WireAPI == customWireResponses) {

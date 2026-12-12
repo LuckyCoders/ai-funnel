@@ -142,6 +142,12 @@ func (v *UsageTotals) addCost(cost Cost) {
 	v.Cost.Estimate += cost.Estimate
 }
 
+// Listing models is answered from the catalog and costs nothing. It counts as
+// a request that was free, so it has a cost and is not unpriced.
+func modelDiscoveryUsage() (*Tokens, *Cost) {
+	return &Tokens{}, &Cost{Priced: true, Note: "Model discovery is free"}
+}
+
 const missingUsageNote = "The upstream reported no token usage"
 
 // estimateMissingUsage returns a rough upper bound on the cost of a custom
