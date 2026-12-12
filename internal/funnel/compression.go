@@ -44,9 +44,10 @@ func readProviderBody(c *gin.Context, limit int64) ([]byte, int, error) {
 		defer decoder.Close()
 		reader = decoder
 	case "zstd":
-		// The decoder's limit also caps the window, and a small body can use
-		// an 8 MiB window. The read below enforces a limit under that.
-		decoder, err := zstd.NewReader(reader, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(max(limit, 8<<20))))
+		// The decoder's limit also caps the window, which can be larger than
+		// the body. 16 MiB is what every key accepted before limits were per
+		// key. The read below enforces a limit under that.
+		decoder, err := zstd.NewReader(reader, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(max(limit, 16<<20))))
 		if err != nil {
 			return nil, 400, err
 		}

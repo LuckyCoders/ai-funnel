@@ -78,7 +78,7 @@ func TestCompressedInputRejectsInvalidBodies(t *testing.T) {
 // segment zstd frame declares its size, and the decoder refuses one over the
 // limit before decoding it.
 func TestProviderBodyLimit(t *testing.T) {
-	const limit = 9 << 20
+	const limit = 16 << 20
 	zstdEncoder, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithSingleSegment(true))
 	if err != nil {
 		t.Fatal(err)
@@ -168,18 +168,18 @@ func TestKeyRequestSizeLimit(t *testing.T) {
 			t.Fatalf("PATCH %s = %d %s", patch, status, response)
 		}
 	}
+	oversized := `{"model":"fixture-model","input":"` + strings.Repeat("x", 1<<20) + `"}`
 	// A turn on an open Codex WebSocket is sized against the key as it is now.
 	access := &websocketAccess{app: a}
 	ctx := context.WithValue(context.Background(), websocketPolicyKey{}, websocketPolicy{connection: codex, grant: Grant{ConnectionID: "codex"}})
 	turn := func() int {
-		r := httptest.NewRequest("POST", "/", strings.NewReader(`{"model":"fixture-model"}`+strings.Repeat(" ", 1<<20)))
+		r := httptest.NewRequest("POST", "/", strings.NewReader(oversized))
 		r.Header.Set("Authorization", "Bearer "+created.Token)
 		if _, denied := access.Authenticate(ctx, r); denied != nil {
 			return denied.StatusCode
 		}
 		return 200
 	}
-	oversized := `{"model":"fixture-model","input":"` + strings.Repeat("x", 1<<20) + `"}`
 	used := func() int { return store.read().Usage[usageID(created.Key.ID)] }
 
 	for _, invalid := range []string{"0", "1025", "1.5"} {
