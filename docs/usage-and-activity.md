@@ -18,7 +18,7 @@ A custom provider sometimes answers without a usage report. A Chat Completions s
 
 Funnel records a rough estimate for it when it has something to go on. The estimate is the 90th percentile cost among the 20 most recent priced requests of the last 72 hours with the same client key, upstream key and model, and it needs at least three of them. The request may have cost nothing, and it may have cost more than the estimate.
 
-Totals leave estimates out unless you ask for them. **Settings → Display → Estimate requests with no reported usage** counts each such request as a range from $0 to its estimate. The cost total, the key comparison, the upstream key table and Activity then show that range, and the request stops counting as unpriced. The graph still plots reported usage only. The switch is saved in the browser. A request recorded before three similar requests existed has no estimate.
+Totals leave estimates out unless you ask for them. **Settings → Display → Estimate requests with no reported usage** counts each such request as a range from $0 to its estimate. The cost total, the key comparison, the upstream key table and Activity then show that range, and the request stops counting as unpriced. The graph still plots reported usage only. The switch is saved in the browser. Similar requests are looked up in the request log, which keeps the latest 10,000 requests, so a request with fewer than three of them there has no estimate.
 
 ## Per-key totals
 

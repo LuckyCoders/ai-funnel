@@ -154,13 +154,12 @@ func (d *diskState) estimateMissingUsage(r RequestLog) float64 {
 	if r.KeyID == "" || r.AccountID == "" || r.Model == "" {
 		return 0
 	}
+	// The log is in the order requests finished, which is close enough to
+	// most recent first for a rough figure.
 	var costs []float64
 	for i := len(d.Requests) - 1; i >= 0 && len(costs) < 20; i-- {
 		peer := d.Requests[i]
-		if r.At.Sub(peer.At) > 72*time.Hour {
-			break
-		}
-		if peer.KeyID == r.KeyID && peer.ConnectionID == r.ConnectionID && peer.AccountID == r.AccountID && peer.Model == r.Model &&
+		if r.At.Sub(peer.At) <= 72*time.Hour && peer.KeyID == r.KeyID && peer.ConnectionID == r.ConnectionID && peer.AccountID == r.AccountID && peer.Model == r.Model &&
 			peer.Status < 400 && peer.Cost != nil && peer.Cost.Priced && peer.Cost.Max > 0 {
 			costs = append(costs, peer.Cost.Max)
 		}

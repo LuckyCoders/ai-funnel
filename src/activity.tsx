@@ -88,9 +88,12 @@ const speed = (r: RequestLog) =>
 const costSummary = (cost?: Cost) =>
   !cost?.priced
     ? "Unpriced"
-    : cost.max - cost.min <= 0.00001
-      ? money(cost.min)
-      : `≈${money((cost.min + cost.max) / 2)}`;
+    : cost.estimate
+      ? // An estimate is an upper bound, not a best guess.
+        `≤${money(cost.max)}`
+      : cost.max - cost.min <= 0.00001
+        ? money(cost.min)
+        : `≈${money((cost.min + cost.max) / 2)}`;
 const dayLabel = (at: string) => {
   const date = new Date(at);
   const today = new Date();
