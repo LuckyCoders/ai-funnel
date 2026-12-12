@@ -138,6 +138,8 @@ export interface Cost {
   output: number;
   reasoning: number;
   priced: boolean;
+  // A rough upper bound for a request that reported no usage.
+  estimate?: number;
   model?: string;
   tier?: string;
   version?: string;
@@ -148,6 +150,8 @@ export interface UsageTotals {
   cost: Cost;
   requests: number;
   unpriced: number;
+  // How many of the unpriced requests carry an estimate.
+  estimated?: number;
 }
 export type AccountUsage = Record<string, Record<string, UsageTotals>>;
 export interface DailyUsage extends UsageTotals {

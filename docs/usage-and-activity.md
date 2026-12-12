@@ -12,6 +12,14 @@ Each request is priced when it completes, using the [OpenAI](https://developers.
 
 Unknown models and unclassified usage stay unpriced and are counted separately. Once a release adds a model's price, the next start prices that model's requests still in the request log and adds them to the totals. Unpriced requests already evicted from the log stay unpriced in the daily totals. The SDK usage record does not say which cache-write retention was used, so those estimates show a range between the short and long retention prices. Estimates exclude subscription fees and separate tool charges.
 
+## Requests with no reported usage
+
+A custom provider sometimes answers without a usage report. A Chat Completions stream does when the client did not ask for one, and so does a stream cut off before its last event. Such a request has no tokens to price, so it counts as unpriced.
+
+Funnel records a rough estimate for it when it has something to go on. The estimate is the 90th percentile cost among the 20 most recent priced requests of the last 72 hours with the same client key, upstream key and model, and it needs at least three of them. The request may have cost nothing, and it may have cost more than the estimate.
+
+Totals leave estimates out unless you ask for them. **Settings → Display → Estimate requests with no reported usage** counts each such request as a range from $0 to its estimate. The cost total, the key comparison, the upstream key table and Activity then show that range, and the request stops counting as unpriced. The graph still plots reported usage only. The switch is saved in the browser. Similar requests are looked up in the request log, which keeps the latest 10,000 requests, so a request with fewer than three of them there has no estimate.
+
 ## Per-key totals
 
 The **API keys** page compares lifetime cost and tokens per key. These totals are stored independently of the request log and survive log eviction. Upgrading backfilled totals from the retained request history; requests evicted before that cannot be attributed to keys.

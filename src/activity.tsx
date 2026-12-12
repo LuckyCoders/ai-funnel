@@ -8,14 +8,21 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { api } from "./api";
-import type { RequestLog, PublicConnection, PublicKey } from "./types";
+import type { Cost, RequestLog, PublicConnection, PublicKey } from "./types";
 import { providerNames, type Provider } from "./types";
 import { PrivateText, usePrivacy } from "./privacy";
 import { Dialog, ErrorMessage, ProviderIcon } from "./ui";
 import { PlanBadge } from "./accounts";
-import { compact, costLabel, money, TokenBreakdown } from "./metrics";
+import {
+  compact,
+  costLabel,
+  money,
+  TokenBreakdown,
+  withEstimate,
+} from "./metrics";
 import {
   activityColumns,
+  useEstimates,
   useHourCycle,
   usePreferences,
   type ActivityColumn,
@@ -77,13 +84,22 @@ const speed = (r: RequestLog) =>
         ((r.durationMs - (r.ttftMs ?? 0)) / 1000)
       ).toFixed(1)
     : "-";
+// An estimate is an upper bound, not a best guess, so it rounds up to the
+// digits shown.
+const atMost = (bound: number) => {
+  if (bound < 0.0001) return money(bound);
+  const unit = bound < 0.01 ? 10000 : 100;
+  return `≤${money(Math.ceil(bound * unit - 1e-9) / unit)}`;
+};
 // One figure for the table; the full range lives in the details dialog.
-const costSummary = (r: RequestLog) =>
-  !r.cost?.priced
+const costSummary = (cost?: Cost) =>
+  !cost?.priced
     ? "Unpriced"
-    : r.cost.max - r.cost.min <= 0.00001
-      ? money(r.cost.min)
-      : `≈${money((r.cost.min + r.cost.max) / 2)}`;
+    : cost.estimate
+      ? atMost(cost.max)
+      : cost.max - cost.min <= 0.00001
+        ? money(cost.min)
+        : `≈${money((cost.min + cost.max) / 2)}`;
 const dayLabel = (at: string) => {
   const date = new Date(at);
   const today = new Date();
@@ -109,6 +125,7 @@ export function ActivityLog({
   refreshId?: string;
 }) {
   const hourCycle = useHourCycle();
+  const estimates = useEstimates();
   const columns = usePreferences((state) => state.columns);
   const setColumns = usePreferences((state) => state.setColumns);
   const [params, setParams] = useSearchParams();
@@ -397,6 +414,7 @@ export function ActivityLog({
               const day = dayLabel(r.at);
               const failed = r.status >= 400;
               const provider = providerOf(r);
+              const cost = withEstimate(r.cost, estimates);
               return (
                 <Fragment key={r.id}>
                   {(index === 0 ||
@@ -488,9 +506,9 @@ export function ActivityLog({
                         )}
                         <TableCell
                           className="text-right tabular-nums"
-                          title={r.tokens ? costLabel(r.cost) : undefined}
+                          title={r.tokens ? costLabel(cost) : undefined}
                         >
-                          {r.tokens ? costSummary(r) : "-"}
+                          {r.tokens ? costSummary(cost) : "-"}
                         </TableCell>
                       </>
                     )}
@@ -653,6 +671,7 @@ function RequestDetails({
   onClose: () => void;
 }) {
   const hourCycle = useHourCycle();
+  const estimates = useEstimates();
   const sections: [string, [string, ReactNode][]][] = [
     [
       "Request",
@@ -694,7 +713,10 @@ function RequestDetails({
         ["Duration", duration(r.durationMs)],
         ["Time to first token", duration(r.ttftMs)],
         ["Output speed", speed(r) === "-" ? "-" : `${speed(r)} tok/s`],
-        ["Estimated API cost", r.tokens ? costLabel(r.cost) : "-"],
+        [
+          "Estimated API cost",
+          r.tokens ? costLabel(withEstimate(r.cost, estimates)) : "-",
+        ],
       ],
     ],
   ];

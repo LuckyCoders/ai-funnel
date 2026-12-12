@@ -583,6 +583,6 @@ func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID
 		// Chat Completions streams report usage only when the client asks for
 		// it. Count the request as unpriced rather than leave it out of the
 		// totals. No model is set, so a restart cannot price it at zero.
-		entry.Tokens, entry.Cost = &Tokens{}, &Cost{Note: "The upstream reported no token usage"}
+		entry.Tokens, entry.Cost = &Tokens{}, &Cost{Note: missingUsageNote}
 	}
 }

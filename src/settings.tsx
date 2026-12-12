@@ -406,6 +406,8 @@ export function DashboardSettings({
   );
   const hour12 = usePreferences((state) => state.hour12);
   const setHour12 = usePreferences((state) => state.setHour12);
+  const estimates = usePreferences((state) => state.estimates);
+  const setEstimates = usePreferences((state) => state.setEstimates);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function run(task: () => Promise<void>) {
@@ -467,6 +469,17 @@ export function DashboardSettings({
             description={`Shows times as ${example(true)} instead of ${example(false)}. Saved in this browser.`}
           >
             <Switch id="hour12" checked={hour12} onCheckedChange={setHour12} />
+          </Row>
+          <Row
+            id="estimates"
+            label="Estimate requests with no reported usage"
+            description="A custom provider request that reported no token usage counts as a range from $0 to what similar recent requests cost, instead of as unpriced. Saved in this browser."
+          >
+            <Switch
+              id="estimates"
+              checked={estimates}
+              onCheckedChange={setEstimates}
+            />
           </Row>
         </Section>
         <Section title="Usage hub">

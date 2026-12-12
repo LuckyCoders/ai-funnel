@@ -2,6 +2,7 @@ package funnel
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"time"
 
@@ -39,10 +40,14 @@ type Cost struct {
 	Output     float64 `json:"output"`
 	Reasoning  float64 `json:"reasoning"`
 	Priced     bool    `json:"priced"`
-	Model      string  `json:"model,omitempty"`
-	Tier       string  `json:"tier,omitempty"`
-	Note       string  `json:"note,omitempty"`
-	Version    string  `json:"version,omitempty"`
+	// Estimate is a rough upper bound on the cost of a request whose upstream
+	// reported no usage. It stays apart from the reported cost above, so the
+	// request still counts as unpriced.
+	Estimate float64 `json:"estimate,omitempty"`
+	Model    string  `json:"model,omitempty"`
+	Tier     string  `json:"tier,omitempty"`
+	Note     string  `json:"note,omitempty"`
+	Version  string  `json:"version,omitempty"`
 }
 type DailyUsage struct {
 	Day      string `json:"day"`
@@ -109,6 +114,9 @@ type UsageTotals struct {
 	Cost     Cost   `json:"cost"`
 	Requests int    `json:"requests"`
 	Unpriced int    `json:"unpriced"`
+	// Estimated counts the unpriced requests that carry an estimate. Their
+	// estimates add up in Cost.Estimate.
+	Estimated int `json:"estimated,omitempty"`
 }
 
 func (v *UsageTotals) add(tokens Tokens, cost Cost) {
@@ -117,6 +125,9 @@ func (v *UsageTotals) add(tokens Tokens, cost Cost) {
 	v.addCost(cost)
 	if !cost.Priced {
 		v.Unpriced++
+	}
+	if cost.Estimate > 0 {
+		v.Estimated++
 	}
 }
 
@@ -128,6 +139,36 @@ func (v *UsageTotals) addCost(cost Cost) {
 	v.Cost.CacheWrite += cost.CacheWrite
 	v.Cost.Output += cost.Output
 	v.Cost.Reasoning += cost.Reasoning
+	v.Cost.Estimate += cost.Estimate
+}
+
+const missingUsageNote = "The upstream reported no token usage"
+
+// estimateMissingUsage returns a rough upper bound on the cost of a custom
+// request whose upstream reported no token usage, or zero when there is too
+// little to go on. It is the 90th percentile among the 20 most recent priced
+// requests of the last 72 hours with the same client key, upstream key and
+// model, and it needs three of them. The request may have cost nothing, and
+// it may have cost more.
+func (d *diskState) estimateMissingUsage(r RequestLog) float64 {
+	if r.KeyID == "" || r.AccountID == "" || r.Model == "" {
+		return 0
+	}
+	// The log is in the order requests finished, which is close enough to
+	// most recent first for a rough figure.
+	var costs []float64
+	for i := len(d.Requests) - 1; i >= 0 && len(costs) < 20; i-- {
+		peer := d.Requests[i]
+		if r.At.Sub(peer.At) <= 72*time.Hour && peer.KeyID == r.KeyID && peer.ConnectionID == r.ConnectionID && peer.AccountID == r.AccountID && peer.Model == r.Model &&
+			peer.Status < 400 && peer.Cost != nil && peer.Cost.Priced && peer.Cost.Max > 0 {
+			costs = append(costs, peer.Cost.Max)
+		}
+	}
+	if len(costs) < 3 {
+		return 0
+	}
+	sort.Float64s(costs)
+	return costs[(len(costs)*9+9)/10-1]
 }
 
 // reprice estimates retained requests that had no price when they completed,
@@ -298,6 +339,9 @@ func (a *App) logRequest(entry RequestLog) {
 			if old.ParentID == entry.ID {
 				return nil
 			}
+		}
+		if entry.Cost != nil && entry.Cost.Note == missingUsageNote {
+			entry.Cost.Estimate = d.estimateMissingUsage(entry)
 		}
 		d.Requests = append(d.Requests, entry)
 		if len(d.Requests) > 10000 {

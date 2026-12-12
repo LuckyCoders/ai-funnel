@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useHourCycle } from "./preferences.ts";
+import { useEstimates, useHourCycle } from "./preferences.ts";
 import { Menu } from "@base-ui/react/menu";
 import { HugeiconsIcon as Icon } from "@hugeicons/react";
 import { ArrowDown01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
@@ -61,6 +61,23 @@ export function costLabel(c?: Cost) {
   }
   return `${low} to ${high}`;
 }
+// With estimates on, a request that reported no usage counts as costing
+// between nothing and its estimate, instead of as unpriced.
+export const withEstimate = (cost: Cost | undefined, on: boolean) =>
+  on && cost && !cost.priced && cost.estimate
+    ? { ...cost, priced: true, min: 0, max: cost.estimate }
+    : cost;
+export function withEstimates<T extends UsageTotals>(totals: T, on: boolean) {
+  if (!on || !totals.estimated) return totals;
+  return {
+    ...totals,
+    unpriced: totals.unpriced - totals.estimated,
+    cost: {
+      ...totals.cost,
+      max: totals.cost.max + (totals.cost.estimate ?? 0),
+    },
+  };
+}
 export function usageCostLabel(totals?: UsageTotals) {
   if (!totals) return money(0);
   if (totals.unpriced && totals.unpriced === totals.requests) return "Unpriced";
@@ -117,6 +134,7 @@ function usageRows(
   daily: Record<string, DailyUsage> = {},
   hourly: Record<string, DailyUsage> = {},
   include: (provider: string) => boolean = () => true,
+  estimates = false,
 ) {
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
@@ -146,6 +164,7 @@ function usageRows(
       cost: Record<(typeof buckets)[number], number>;
       min: number;
       max: number;
+      estimate: number;
       unpriced: number;
       requests: number;
     }
@@ -165,6 +184,7 @@ function usageRows(
       },
       min: 0,
       max: 0,
+      estimate: 0,
       unpriced: 0,
       requests: 0,
     });
@@ -185,6 +205,10 @@ function usageRows(
     row.min += value.cost.min;
     row.max += value.cost.max;
     row.unpriced += value.unpriced;
+    if (estimates && value.estimated) {
+      row.estimate += value.cost.estimate ?? 0;
+      row.unpriced -= value.estimated;
+    }
     row.requests += value.requests;
   }
   return { rows: [...rows.values()], isHourly, monthly };
@@ -243,12 +267,19 @@ export function UsageMetrics({
   const [period, setPeriod] = useState<Period>("7d");
   const [selected, setSelected] = useState<Provider[]>([]);
   const hourCycle = useHourCycle();
+  const estimates = useEstimates();
   const connected = [...new Set(connections.map((c) => c.provider))];
   // No provider selected means no filter.
   const active = selected.filter((p) => connected.includes(p));
   const shown = (provider: string) =>
     !active.length || active.includes(provider as Provider);
-  const { rows, isHourly, monthly } = usageRows(period, daily, hourly, shown);
+  const { rows, isHourly, monthly } = usageRows(
+    period,
+    daily,
+    hourly,
+    shown,
+    estimates,
+  );
   const scope = [periods[period], ...active.map((p) => providerNames[p])].join(
     " · ",
   );
@@ -269,18 +300,20 @@ export function UsageMetrics({
   const total = zeroTokens();
   let min = 0,
     max = 0,
+    estimate = 0,
     unpriced = 0,
     requests = 0;
   for (const r of rows) {
     for (const k of [...buckets, "total"] as const) total[k] += r.tokens[k];
     min += r.min;
     max += r.max;
+    estimate += r.estimate;
     unpriced += r.unpriced;
     requests += r.requests;
   }
   const cost: Cost = {
     min,
-    max,
+    max: max + estimate,
     priced: true,
     input: 0,
     cacheRead: 0,
@@ -453,6 +486,12 @@ export function UsageMetrics({
                       ))}
                     {max > min && (
                       <p>Cache writes: short-to-long retention range</p>
+                    )}
+                    {estimate > 0 && (
+                      <p>
+                        Up to {money(estimate)} is a rough estimate for requests
+                        that reported no usage
+                      </p>
                     )}
                     <p className="text-muted-foreground">
                       Public API price estimates

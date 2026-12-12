@@ -13,7 +13,8 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { AccountUsage, PublicConnection } from "./types.ts";
 import { api } from "./api.ts";
-import { compact, usageCostLabel } from "./metrics.tsx";
+import { compact, usageCostLabel, withEstimates } from "./metrics.tsx";
+import { useEstimates } from "./preferences.ts";
 import { Dialog, ErrorMessage, ProviderIcon } from "./ui.tsx";
 import { PrivateText } from "./privacy.tsx";
 import { cn } from "@/lib/utils";
@@ -290,6 +291,7 @@ export function CustomUsageOverview({
   connections: PublicConnection[];
   usage?: AccountUsage;
 }) {
+  const estimates = useEstimates();
   return (
     <div className="flex min-w-0 flex-col gap-5">
       {connections.map((c) => (
@@ -320,7 +322,9 @@ export function CustomUsageOverview({
                 </TableHeader>
                 <TableBody>
                   {c.accounts.map((account) => {
-                    const totals = usage?.[c.id]?.[account.id];
+                    const reported = usage?.[c.id]?.[account.id];
+                    const totals =
+                      reported && withEstimates(reported, estimates);
                     const requests = totals?.requests ?? 0;
                     const unpriced = totals?.unpriced ?? 0;
                     return (

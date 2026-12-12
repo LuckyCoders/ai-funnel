@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { useHourCycle } from "./preferences.ts";
+import { useEstimates, useHourCycle } from "./preferences.ts";
 import { HugeiconsIcon as Icon } from "@hugeicons/react";
 import {
   Add01Icon,
@@ -21,7 +21,12 @@ import { api, relative } from "./api";
 import { KeyForm } from "./forms";
 import { PrivateText } from "./privacy";
 import { CopyButton, ErrorMessage, ProviderIcon } from "./ui";
-import { compact, usageCostLabel, UsageMetrics } from "./metrics";
+import {
+  compact,
+  usageCostLabel,
+  UsageMetrics,
+  withEstimates,
+} from "./metrics";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -541,8 +546,9 @@ export function KeyUsageSummary({
   keys: PublicKey[];
   usage?: Record<string, UsageTotals>;
 }) {
+  const estimates = useEstimates();
   const entries = keys.map((key) => {
-    const totals = usage[key.id];
+    const totals = usage[key.id] && withEstimates(usage[key.id], estimates);
     return {
       key,
       totals,

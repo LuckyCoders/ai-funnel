@@ -217,7 +217,7 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, keyID string) {
 			pending = &RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID, Model: model,
 				Provider: "custom", Transport: "WS", AccountID: account.ID, AccountName: fresh.CustomAccounts[0].Name, Plan: "Upstream key",
 				// Until the response reports its usage, the turn counts as unpriced.
-				Tokens: &Tokens{}, Cost: &Cost{Note: "The upstream reported no token usage"}}
+				Tokens: &Tokens{}, Cost: &Cost{Note: missingUsageNote}}
 			if customWebsocketWrite(upstream, body) != nil {
 				finish(502, "custom_upstream_transport")
 				_ = customWebsocketError(downstream, 502, "Custom provider WebSocket disconnected.")

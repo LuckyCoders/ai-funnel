@@ -343,6 +343,11 @@ test("key access can be edited, archived, and restored with the same credential"
   await dialog.getByLabel("Key name", { exact: true }).fill("Coding tools");
   await dialog.getByLabel("Requests per day").fill("");
   await dialog.getByLabel("Request size limit (MiB)").fill("128");
+  // Removing a model sometimes leaves the model list open. Left open, it
+  // stretches the narrow page below before it has moved.
+  const list = page.getByRole("listbox");
+  if (await list.isVisible()) await picker.press("Escape");
+  await expect(list).toBeHidden();
   await page.screenshot({
     path: "/tmp/ai-funnel-key-editor-desktop.png",
     fullPage: true,
@@ -1768,7 +1773,12 @@ test("usage lists each custom provider and its upstream keys", async ({
         accountUsage: {
           "custom-remote": {
             primary: totals(3, 2500, 0.12),
-            backup: totals(2, 1000, 0.02, 0.03, 1),
+            // The unpriced request has a rough estimate of five cents.
+            backup: {
+              ...totals(2, 1000, 0.02, 0.03, 1),
+              estimated: 1,
+              cost: { min: 0.02, max: 0.03, estimate: 0.05 },
+            },
           },
           "custom-local": { primary: totals(1, 3000, 0, 0, 1) },
         },
@@ -1827,6 +1837,14 @@ test("usage lists each custom provider and its upstream keys", async ({
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
+  // Estimates are off until asked for. On, the request counts at its range.
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page
+    .getByRole("switch", { name: "Estimate requests with no reported usage" })
+    .click();
+  await page.keyboard.press("Escape");
+  await expect(row(remote, "Backup key")).toContainText("$0.02 to $0.08");
+  await expect(row(remote, "Backup key")).not.toContainText("unpriced");
   // Privacy mode hides upstream base URLs on Connections.
   await page.getByRole("link", { name: "Connections", exact: true }).click();
   const url = page.getByText("https://local.example.com/v1", { exact: true });
