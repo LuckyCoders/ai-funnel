@@ -118,6 +118,7 @@ export function customSnippets(c: PublicConnection, base: string) {
     'wire_api = "responses"',
     'env_key = "AI_FUNNEL_KEY"',
     "requires_openai_auth = false",
+    `supports_websockets = ${!!c.supportsWebSockets}`,
   ].join("\n");
   return [
     ...(responses ? [{ label: "Codex config.toml", text: codex }] : []),
@@ -385,6 +386,7 @@ function CustomConnectionForm({
   const [nonStreaming, setNonStreaming] = useState(
     c?.supportsNonStreaming ?? true,
   );
+  const [websockets, setWebsockets] = useState(c?.supportsWebSockets ?? false);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const text = Object.fromEntries(new FormData(e.currentTarget)) as Record<
@@ -403,6 +405,8 @@ function CustomConnectionForm({
           wireApi,
           supportsStreaming: streaming,
           supportsNonStreaming: nonStreaming,
+          supportsWebSockets:
+            websockets && wireApi === "responses" && streaming,
           models: [text.models],
           modelContextWindow: Number(text.modelContextWindow) || 0,
           modelOutputLimit: Number(text.modelOutputLimit) || 0,
@@ -521,6 +525,25 @@ function CustomConnectionForm({
                     </Field>
                   ))}
                 </FieldSet>
+                <Field>
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id="custom-websockets"
+                      checked={
+                        websockets && wireApi === "responses" && streaming
+                      }
+                      onCheckedChange={(next) => setWebsockets(next === true)}
+                      disabled={busy || wireApi !== "responses" || !streaming}
+                    />
+                    <FieldLabel htmlFor="custom-websockets">
+                      WebSockets
+                    </FieldLabel>
+                  </div>
+                  <FieldDescription>
+                    Turn on if the service accepts Responses over WebSocket.
+                    Needs streaming.
+                  </FieldDescription>
+                </Field>
                 <Field>
                   <FieldLabel htmlFor="custom-models">Models</FieldLabel>
                   <Textarea

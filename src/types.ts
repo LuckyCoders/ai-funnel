@@ -65,6 +65,7 @@ export interface PublicConnection {
   wireApi?: "responses" | "chat_completions";
   supportsStreaming?: boolean;
   supportsNonStreaming?: boolean;
+  supportsWebSockets?: boolean;
   providerId?: string;
   openCodeProviderId?: string;
   openCodePackage?: string;
@@ -88,6 +89,7 @@ export interface PublicKey {
   archivedAt?: string | null;
   expiresAt: string | null;
   dailyLimit: number | null;
+  maxRequestBodyMiB?: number | null;
   grants: Grant[];
   imported: boolean;
   createdAt: string;

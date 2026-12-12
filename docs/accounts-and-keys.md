@@ -20,6 +20,8 @@ To use another Funnel as an upstream, enter the base URL its **Manage → Setup*
 
 **Advanced settings** also choose the API the connection serves (Responses or Chat Completions), turn off streaming or non-streaming requests the service rejects, and set the values used in the generated client configs.
 
+If a Responses service accepts WebSocket connections, turn on **WebSockets** in Advanced settings. It needs streaming and is off until you turn it on. The Codex snippet under **Manage → Setup** then enables the WebSocket transport. Access and the daily cap are checked on every turn, including turns on a connection that is already open.
+
 **Manage → Upstream keys** adds, pauses and removes them. A connection always keeps at least one. Requests rotate through the active keys, and a client key can be limited to some of them. Upstream keys are stored only in the encrypted state and are never shown again. Custom providers have no quotas, sign-in or routing settings.
 
 Estimated cost uses OpenAI's published price when the model ID is a GPT model, including `openai/`-prefixed IDs. The service may charge something else. Other models are recorded as unpriced, and so is a request whose response reports no token usage. Chat Completions streams only report usage when the client sends `stream_options.include_usage`.
@@ -64,7 +66,9 @@ Claude lists resets only for its own CLI, and can require a recent version. Acco
 
 **API keys → Add key** creates a shared key (`sk-af-...`) or registers an existing device key value. Select its providers, accounts and models. Nothing is inherited from another service. Key values are shown once and stored as SHA-256 hashes.
 
-Selecting a key opens its **Usage** tab, with the same token and cost graphs as the Usage page limited to that key. Its **Settings** tab holds the editor. You can change the name, providers, accounts, models, daily request cap and expiry. The key value and usage history stay the same, and changes apply to the next request or WebSocket turn.
+Selecting a key opens its **Usage** tab, with the same token and cost graphs as the Usage page limited to that key. Its **Settings** tab holds the editor. You can change the name, providers, accounts, models, daily request cap, request size limit and expiry. The key value and usage history stay the same, and changes apply to the next request or WebSocket turn.
+
+**Request size limit (MiB)** takes a whole number from 1 to 1024. Empty uses the 50 MiB default. The body has to fit both as sent and after decompression. A larger request gets a 413 before it reaches the provider, and does not count against the daily cap. Requests are held in memory, so give the server memory to match a high limit. A reverse proxy or the provider can still accept less. The API field is `maxRequestBodyMiB`: leave it out of a patch to keep the saved value, or send `null` for the default.
 
 **Custom routing** under a provider replaces the routing from **Settings** for this key, for example a priority order of a main account followed by backups. See [Routing](routing.md).
 

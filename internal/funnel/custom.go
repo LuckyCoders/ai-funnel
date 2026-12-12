@@ -42,6 +42,7 @@ type customSettings struct {
 	Models               *[]string `json:"models"`
 	SupportsStreaming    *bool     `json:"supportsStreaming"`
 	SupportsNonStreaming *bool     `json:"supportsNonStreaming"`
+	SupportsWebSockets   *bool     `json:"supportsWebSockets"`
 	ProviderID           *string   `json:"providerId"`
 	OpenCodeProviderID   *string   `json:"openCodeProviderId"`
 	OpenCodePackage      *string   `json:"openCodePackage"`
@@ -65,6 +66,7 @@ func (s customSettings) apply(conn *Connection) error {
 	setIfGiven(&conn.WireAPI, s.WireAPI)
 	setIfGiven(&conn.SupportsStreaming, s.SupportsStreaming)
 	setIfGiven(&conn.SupportsNonStreaming, s.SupportsNonStreaming)
+	setIfGiven(&conn.SupportsWebSockets, s.SupportsWebSockets)
 	setIfGiven(&conn.ProviderID, s.ProviderID)
 	setIfGiven(&conn.OpenCodeProviderID, s.OpenCodeProviderID)
 	setIfGiven(&conn.OpenCodePackage, s.OpenCodePackage)
@@ -96,6 +98,8 @@ func (s customSettings) apply(conn *Connection) error {
 		return fmt.Errorf("Choose the Responses or Chat Completions API.")
 	case !conn.SupportsStreaming && !conn.SupportsNonStreaming:
 		return fmt.Errorf("Enable streaming or non-streaming responses.")
+	case conn.SupportsWebSockets && (conn.WireAPI != customWireResponses || !conn.SupportsStreaming):
+		return fmt.Errorf("WebSockets require a Responses connection with streaming enabled.")
 	case !customIdentifier.MatchString(conn.ProviderID) || !customIdentifier.MatchString(conn.OpenCodeProviderID):
 		return fmt.Errorf("Provider IDs may contain only letters, numbers, hyphens and underscores.")
 	case len(conn.OpenCodePackage) > 214 || strings.ContainsAny(conn.OpenCodePackage, " \t\r\n"):
@@ -213,7 +217,7 @@ func publicCustomConnection(conn Connection) gin.H {
 		accounts[i] = Account{ID: account.ID, Name: account.Name, Plan: "Upstream key", Status: status, Quotas: []Quota{}}
 	}
 	return gin.H{"id": conn.ID, "provider": conn.Provider, "name": conn.Name, "enabled": conn.Enabled, "createdAt": conn.CreatedAt, "accounts": accounts, "archivedAccounts": []Account{}, "models": conn.Models, "syncedAt": nil, "error": nil, "hasApiKey": true, "hasManagementAccess": true,
-		"baseUrl": conn.BaseURL, "wireApi": conn.WireAPI, "supportsStreaming": conn.SupportsStreaming, "supportsNonStreaming": conn.SupportsNonStreaming,
+		"baseUrl": conn.BaseURL, "wireApi": conn.WireAPI, "supportsStreaming": conn.SupportsStreaming, "supportsNonStreaming": conn.SupportsNonStreaming, "supportsWebSockets": conn.SupportsWebSockets,
 		"providerId": conn.ProviderID, "openCodeProviderId": conn.OpenCodeProviderID, "openCodePackage": conn.OpenCodePackage, "modelName": conn.ModelName, "modelContextWindow": conn.ModelContextWindow, "modelOutputLimit": conn.ModelOutputLimit}
 }
 
@@ -450,7 +454,7 @@ func readCustomUsage(body []byte, stream bool) (model, tier string, tokens *Toke
 // regard to case and keeps the last duplicate; an upstream may read another
 // one, which would let a request pass the key's model limit and use a
 // different model.
-func plainPolicyFields(body []byte) bool {
+func plainPolicyFields(body []byte, extraFields ...string) bool {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	if start, _ := decoder.Token(); start != json.Delim('{') {
 		return false
@@ -459,7 +463,7 @@ func plainPolicyFields(body []byte) bool {
 	for decoder.More() {
 		key, _ := decoder.Token()
 		name, _ := key.(string)
-		for _, field := range []string{"model", "stream"} {
+		for _, field := range append([]string{"model", "stream"}, extraFields...) {
 			if strings.EqualFold(name, field) {
 				if name != field || seen[field] {
 					return false

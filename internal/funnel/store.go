@@ -27,23 +27,24 @@ type Grant struct {
 	Routing *Routing `json:"routing,omitempty"`
 }
 type Key struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	Hash          string     `json:"hash,omitempty"`
-	Prefix        string     `json:"prefix"`
-	Enabled       bool       `json:"enabled"`
-	ArchivedAt    *time.Time `json:"archivedAt,omitempty"`
-	ExpiresAt     *time.Time `json:"expiresAt"`
-	DailyLimit    *int       `json:"dailyLimit"`
-	Grants        []Grant    `json:"grants"`
-	Imported      bool       `json:"imported"`
-	CreatedAt     time.Time  `json:"createdAt"`
-	LastUsedAt    *time.Time `json:"lastUsedAt"`
-	RequestsToday int        `json:"requestsToday"`
-	HubHash       string     `json:"hubHash,omitempty"`
-	HubResets     bool       `json:"hubResets,omitempty"`
-	HubEmails     bool       `json:"hubEmails,omitempty"`
-	HasHubKey     bool       `json:"hasHubKey,omitempty"`
+	ID                string     `json:"id"`
+	Name              string     `json:"name"`
+	Hash              string     `json:"hash,omitempty"`
+	Prefix            string     `json:"prefix"`
+	Enabled           bool       `json:"enabled"`
+	ArchivedAt        *time.Time `json:"archivedAt,omitempty"`
+	ExpiresAt         *time.Time `json:"expiresAt"`
+	DailyLimit        *int       `json:"dailyLimit"`
+	MaxRequestBodyMiB *int       `json:"maxRequestBodyMiB,omitempty"`
+	Grants            []Grant    `json:"grants"`
+	Imported          bool       `json:"imported"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	LastUsedAt        *time.Time `json:"lastUsedAt"`
+	RequestsToday     int        `json:"requestsToday"`
+	HubHash           string     `json:"hubHash,omitempty"`
+	HubResets         bool       `json:"hubResets,omitempty"`
+	HubEmails         bool       `json:"hubEmails,omitempty"`
+	HasHubKey         bool       `json:"hasHubKey,omitempty"`
 }
 type Connection struct {
 	ID        string    `json:"id"`
@@ -58,6 +59,7 @@ type Connection struct {
 	// Request modes the upstream accepts.
 	SupportsStreaming    bool `json:"supportsStreaming,omitempty"`
 	SupportsNonStreaming bool `json:"supportsNonStreaming,omitempty"`
+	SupportsWebSockets   bool `json:"supportsWebSockets,omitempty"`
 	// Upstream credentials. They never leave the encrypted state.
 	CustomAccounts []CustomAccount `json:"customAccounts,omitempty"`
 	// Only shape the client snippets in the Setup dialog. Empty uses the default.
