@@ -50,10 +50,11 @@ func TestHTTPUsageReachesItsKey(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- svc.Run(ctx) }()
 	defer func() { cancel(); <-done }()
+	client := &http.Client{Timeout: 5 * time.Second}
 	call := func(method, path, token, body string) (int, string) {
 		r, _ := http.NewRequest(method, root+path, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+token)
-		response, err := http.DefaultClient.Do(r)
+		response, err := client.Do(r)
 		if err != nil {
 			return 0, err.Error()
 		}
