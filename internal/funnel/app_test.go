@@ -93,6 +93,15 @@ func TestReloginKeepsAccountIdentity(t *testing.T) {
 	if _, e = s.Save(ctx, other); e != nil || other.ID != "codex-other.json" || len(s.read().Auths) != 2 {
 		t.Fatal("a different account was merged")
 	}
+	// An account Anthropic put on hold is not a manual pause, so signing in again resumes it.
+	held := &core.Auth{ID: "claude-held.json", Provider: "claude", Disabled: true, Status: core.StatusDisabled, Metadata: map[string]any{"email": "held@example.com", "account_uuid": "held-account", "disabled_reason": core.ClaudeAccountOnHoldErrorCode}}
+	if _, e = s.Save(ctx, held); e != nil {
+		t.Fatal(e)
+	}
+	back := &core.Auth{ID: "claude-held-again.json", Provider: "claude", Metadata: map[string]any{"email": "held@example.com", "account_uuid": "held-account"}}
+	if _, e = s.Save(ctx, back); e != nil || back.ID != held.ID || back.Disabled {
+		t.Fatal("re-login kept the account hold as a pause", back.ID, back.Disabled)
+	}
 }
 
 type captureExecutor struct {

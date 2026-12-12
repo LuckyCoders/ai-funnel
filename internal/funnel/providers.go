@@ -140,7 +140,7 @@ func (a *App) publicConnection(conn Connection) gin.H {
 			tier = str(auth.Metadata["rate_limit_tier"])
 		}
 		status := "active"
-		if snap.SignedOut || core.HasUnauthorizedAuthFailure(auth) || core.HasDisabledInvalidGrantFailure(auth) {
+		if snap.SignedOut || core.HasUnauthorizedAuthFailure(auth) || core.HasDisabledInvalidGrantFailure(auth) || core.HasClaudeAccountOnHoldDisabled(auth) {
 			status = "signed_out"
 		} else if auth.Disabled {
 			status = "paused"

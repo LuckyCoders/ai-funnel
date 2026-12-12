@@ -10,12 +10,13 @@ import (
 // Requests that had no price yet are the exception: reprice fills those in at startup.
 const openAIPrices = "https://developers.openai.com/api/docs/pricing"
 const claudePrices = "https://platform.claude.com/docs/en/about-claude/pricing"
-const pricingAsOf = "2026-12-10"
+const pricingAsOf = "2026-12-11"
 
 type rate struct{ input, output, read, writeMin, writeMax float64 }
 
 var prices = map[string]rate{
-	// GPT-6.2 rates and Ultrafast promotion verified on 2026-12-10.
+	// GPT-6.2 and GPT-6.3 rates and the GPT-6.2 Ultrafast promotion verified on 2026-12-11.
+	"gpt-6.3-astra":     {8, 40, .4, 10, 20},
 	"gpt-6.2-sol":       {2, 10, .1, 2.5, 5},
 	"gpt-6.2-astra":     {8, 40, .4, 10, 20},
 	"gpt-6-sol":         {2, 10, .2, 2.5, 5},
@@ -68,7 +69,8 @@ func estimateCost(provider, model, tier string, t Tokens, at time.Time) Cost {
 		name = name[:i]
 	}
 	gpt62 := name == "gpt-6.2-sol" || name == "gpt-6.2-astra"
-	if gpt62 {
+	gpt63 := name == "gpt-6.3-astra"
+	if gpt62 || gpt63 {
 		c.Version = pricingAsOf
 	}
 	p, ok := prices[name]
@@ -88,7 +90,7 @@ func estimateCost(provider, model, tier string, t Tokens, at time.Time) Cost {
 	case "", "auto", "default", "standard":
 	case "flex", "batch":
 		// OpenAI adds no Flex price for new models, starting with GPT-6.2.
-		if provider != "codex" || gpt62 && tier == "flex" {
+		if provider != "codex" || (gpt62 || gpt63) && tier == "flex" {
 			c.Note = "Unverified service tier"
 			return c
 		}
@@ -103,7 +105,8 @@ func estimateCost(provider, model, tier string, t Tokens, at time.Time) Cost {
 			return c
 		}
 	case "ultrafast":
-		if provider == "codex" {
+		// GPT-6.3 has no published Ultrafast price.
+		if provider == "codex" && !gpt63 {
 			multiplier = 6
 			// GPT-6.2's 3x promotion ends after February 28, Pacific time.
 			if gpt62 && at.Before(time.Date(2027, time.March, 1, 8, 0, 0, 0, time.UTC)) {
