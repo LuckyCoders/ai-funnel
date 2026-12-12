@@ -63,10 +63,21 @@ export function costLabel(c?: Cost) {
   }
   return `${prefix}${low} to ${high}`;
 }
+const summaryMoney = new Intl.NumberFormat(undefined, {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+export function costSummaryLabel(c?: Cost) {
+  if (!c?.priced) return "Unpriced";
+  const approximate = c.estimated || c.max - c.min > 0.00001;
+  return `${approximate ? "≈" : ""}${summaryMoney.format((c.min + c.max) / 2)}`;
+}
 export function usageCostLabel(totals?: UsageTotals) {
   if (!totals) return money(0);
   if (totals.unpriced && totals.unpriced === totals.requests) return "Unpriced";
-  return `${costLabel({ ...totals.cost, priced: true })}${totals.unpriced ? " +" : ""}`;
+  return `${costSummaryLabel({ ...totals.cost, priced: true })}${totals.unpriced ? " +" : ""}`;
 }
 export const buckets = [
   "input",
@@ -435,7 +446,7 @@ export function UsageMetrics({
                     ? money(0)
                     : unpriced === requests
                       ? "Unpriced"
-                      : `${costLabel(cost)}${unpriced ? " +" : ""}`}
+                      : `${costSummaryLabel(cost)}${unpriced ? " +" : ""}`}
               </TooltipTrigger>
               <TooltipContent side="bottom" align="start">
                 {kind === "tokens" ? (
@@ -460,11 +471,14 @@ export function UsageMetrics({
                         </div>
                       ))}
                     {max > min && (
-                      <p>
-                        {estimated
-                          ? "Includes rough ranges for requests without reported token usage. Actual cost may fall outside these ranges."
-                          : "Cache writes: short-to-long retention range"}
-                      </p>
+                      <>
+                        <p>Calculation range: {costLabel(cost)}</p>
+                        <p>
+                          {estimated
+                            ? "Includes rough ranges for requests without reported token usage. Actual cost may fall outside these ranges."
+                            : "Cache writes: short-to-long retention range"}
+                        </p>
+                      </>
                     )}
                     <p className="text-muted-foreground">
                       Public API price estimates
