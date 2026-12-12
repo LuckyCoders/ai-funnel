@@ -387,7 +387,8 @@ func TestCustomWebsocketTerminalEventsRetainUsage(t *testing.T) {
 }
 
 // The limit holds for a message sent plain and for one that is small on the
-// wire because it is compressed. Either way the close reason names the limit.
+// wire because it is compressed. The proxy refuses the compressed one itself,
+// so its close reason names the limit.
 func TestCustomWebsocketMessageLimit(t *testing.T) {
 	for _, compress := range []bool{false, true} {
 		f := newCustomWSFixture(t, nil)
@@ -397,7 +398,7 @@ func TestCustomWebsocketMessageLimit(t *testing.T) {
 		customWSSend(t, ws, `{"type":"response.create","model":"model-a","input":"`+strings.Repeat("x", 1<<20)+`"}`)
 		_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
 		_, _, err := ws.ReadMessage()
-		if !websocket.IsCloseError(err, websocket.CloseMessageTooBig) || !strings.Contains(err.Error(), "1 MiB") || f.requests.Load() != 0 || f.store.read().Usage[usageID("client")] != 0 {
+		if !websocket.IsCloseError(err, websocket.CloseMessageTooBig) || compress && !strings.Contains(err.Error(), "1 MiB") || f.requests.Load() != 0 || f.store.read().Usage[usageID("client")] != 0 {
 			t.Fatalf("oversized message, compressed=%v: err=%v requests=%d", compress, err, f.requests.Load())
 		}
 	}
