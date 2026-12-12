@@ -13,7 +13,8 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-const maxProviderBodyBytes = 16 << 20
+// Keep large inference requests below a 100 MB ingress limit.
+const maxProviderBodyBytes = 95 << 20
 
 // Bound both wire bytes and decoded JSON before inspecting model access.
 func readProviderBody(c *gin.Context) ([]byte, int, error) {

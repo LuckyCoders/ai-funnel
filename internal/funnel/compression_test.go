@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/zstd"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -50,11 +51,7 @@ func TestClaudeUpstreamCompressionKeepsTransportAndReplay(t *testing.T) {
 	}
 }
 
-func TestCompressedInputRejectsInvalidAndExpandedBodies(t *testing.T) {
-	var oversized bytes.Buffer
-	encoder := gzip.NewWriter(&oversized)
-	_, _ = io.CopyN(encoder, strings.NewReader(strings.Repeat("x", maxProviderBodyBytes+1)), maxProviderBodyBytes+1)
-	_ = encoder.Close()
+func TestCompressedInputRejectsInvalidBodies(t *testing.T) {
 	for _, test := range []struct {
 		encoding string
 		body     []byte
@@ -63,7 +60,6 @@ func TestCompressedInputRejectsInvalidAndExpandedBodies(t *testing.T) {
 		{"gzip", []byte("not gzip"), 400},
 		{"zstd", []byte("not zstd"), 400},
 		{"br", []byte("unknown encoding"), 415},
-		{"gzip", oversized.Bytes(), 413},
 	} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest("POST", "/", bytes.NewReader(test.body))
@@ -71,6 +67,63 @@ func TestCompressedInputRejectsInvalidAndExpandedBodies(t *testing.T) {
 		_, status, err := readProviderBody(c)
 		if status != test.want || err == nil {
 			t.Fatalf("%s: %d, %v", test.encoding, status, err)
+		}
+	}
+}
+
+type repeatedBodyByte byte
+
+func (b repeatedBodyByte) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = byte(b)
+	}
+	return len(p), nil
+}
+
+func TestProviderBodySizeBoundaries(t *testing.T) {
+	for _, encoding := range []string{"identity", "gzip", "zstd"} {
+		for _, tc := range []struct {
+			name string
+			size int64
+			want int
+		}{
+			{"above previous limit", (16 << 20) + 1, 0},
+			{"at limit", maxProviderBodyBytes, 0},
+			{"over limit", maxProviderBodyBytes + 1, http.StatusRequestEntityTooLarge},
+		} {
+			t.Run(encoding+"/"+tc.name, func(t *testing.T) {
+				var wire io.Reader = io.LimitReader(repeatedBodyByte('x'), tc.size)
+				if encoding != "identity" {
+					var compressed bytes.Buffer
+					var encoder io.WriteCloser
+					if encoding == "gzip" {
+						encoder = gzip.NewWriter(&compressed)
+					} else {
+						var err error
+						encoder, err = zstd.NewWriter(&compressed, zstd.WithEncoderConcurrency(1))
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					if _, err := io.Copy(encoder, wire); err != nil {
+						t.Fatal(err)
+					}
+					if err := encoder.Close(); err != nil {
+						t.Fatal(err)
+					}
+					wire = &compressed
+				}
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest("POST", "/", wire)
+				c.Request.Header.Set("Content-Encoding", encoding)
+				body, status, err := readProviderBody(c)
+				if status != tc.want || (err != nil) != (tc.want != 0) {
+					t.Fatalf("status %d, want %d: %v", status, tc.want, err)
+				}
+				if tc.want == 0 && (int64(len(body)) != tc.size || body[0] != 'x' || body[len(body)-1] != 'x') {
+					t.Fatal("accepted request body changed")
+				}
+			})
 		}
 	}
 }

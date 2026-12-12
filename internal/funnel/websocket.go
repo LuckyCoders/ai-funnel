@@ -30,7 +30,7 @@ func (p *websocketAccess) Authenticate(ctx context.Context, r *http.Request) (*s
 	var payload struct {
 		Model string `json:"model"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&payload); err != nil || payload.Model == "" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxProviderBodyBytes)).Decode(&payload); err != nil || payload.Model == "" {
 		return nil, sdkaccess.NewDeniedError("Supply a model in the JSON request.", 400)
 	}
 	_, _, keyID, status, message := p.app.authorizeProvider(policy.connection.Provider, policy.connection.ID, bearer(r), payload.Model, true, &policy.grant)
