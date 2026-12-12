@@ -343,6 +343,11 @@ test("key access can be edited, archived, and restored with the same credential"
   await dialog.getByLabel("Key name", { exact: true }).fill("Coding tools");
   await dialog.getByLabel("Requests per day").fill("");
   await dialog.getByLabel("Request size limit (MiB)").fill("128");
+  // Removing a model sometimes leaves the model list open. Left open, it
+  // stretches the narrow page below before it has moved.
+  const list = page.getByRole("listbox");
+  if (await list.isVisible()) await picker.press("Escape");
+  await expect(list).toBeHidden();
   await page.screenshot({
     path: "/tmp/ai-funnel-key-editor-desktop.png",
     fullPage: true,
