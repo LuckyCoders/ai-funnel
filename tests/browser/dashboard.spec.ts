@@ -627,7 +627,7 @@ test("lifetime key charts rank cost and tokens independently", async ({
   await page.reload();
   await page.getByRole("link", { name: "API keys", exact: true }).click();
   await expect(cost.getByRole("listitem").first()).toContainText(
-    "≈$7.00 · ≈100%",
+    "$6.00 to $8.00 · ≈100%",
   );
   await expect(cost.getByText("Unpriced", { exact: true })).toBeVisible();
 });
@@ -1171,12 +1171,12 @@ test("usage accounting, hub settings and request filters", async ({ page }) => {
   await expect(page.getByRole("tooltip")).toContainText("800");
   const periods = page.getByRole("group", { name: "Usage period" });
   for (const [period, total, cost] of [
-    ["Today", "1.1K", "$0.00"],
-    ["Month", "2.2K", "$0.00"],
-    ["90d", "3.3K", "$0.00"],
-    ["Year", "4.4K", "$0.01"],
-    ["All time", "5.5K", "$0.01"],
-    ["Week", "1.1K", "$0.00"],
+    ["Today", "1.1K", "$0.0015"],
+    ["Month", "2.2K", "$0.003"],
+    ["90d", "3.3K", "$0.0044"],
+    ["Year", "4.4K", "$0.0059"],
+    ["All time", "5.5K", "$0.0074"],
+    ["Week", "1.1K", "$0.0015"],
   ]) {
     const common = ["Today", "Week", "Month"].includes(period);
     if (common)
@@ -1764,7 +1764,12 @@ test("usage lists each custom provider and its upstream keys", async ({
         accountUsage: {
           "custom-remote": {
             primary: totals(3, 2500, 0.12),
-            backup: totals(2, 1000, 0.02, 0.03, 1),
+            // The unpriced request has a rough estimate of five cents.
+            backup: {
+              ...totals(2, 1000, 0.02, 0.03, 1),
+              estimated: 1,
+              cost: { min: 0.02, max: 0.03, estimate: 0.05 },
+            },
           },
           "custom-local": { primary: totals(1, 3000, 0, 0, 1) },
         },
@@ -1806,7 +1811,7 @@ test("usage lists each custom provider and its upstream keys", async ({
   );
   await expect(row(remote, "Primary upstream key")).toContainText("$0.12");
   await expect(row(remote, "Backup key")).toContainText("Paused");
-  await expect(row(remote, "Backup key")).toContainText("≈$0.03 +");
+  await expect(row(remote, "Backup key")).toContainText("$0.02 to $0.03 +");
   await expect(row(remote, "Backup key")).toContainText("1 unpriced");
   await expect(row(remote, "Unused key")).toContainText(
     "0 requests · 0 tokens",
@@ -1823,6 +1828,14 @@ test("usage lists each custom provider and its upstream keys", async ({
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
+  // Estimates are off until asked for. On, the request counts at its range.
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page
+    .getByRole("switch", { name: "Estimate requests with no reported usage" })
+    .click();
+  await page.keyboard.press("Escape");
+  await expect(row(remote, "Backup key")).toContainText("$0.02 to $0.08");
+  await expect(row(remote, "Backup key")).not.toContainText("unpriced");
   // Privacy mode hides upstream base URLs on Connections.
   await page.getByRole("link", { name: "Connections", exact: true }).click();
   const url = page.getByText("https://local.example.com/v1", { exact: true });

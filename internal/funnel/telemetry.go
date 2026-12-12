@@ -2,6 +2,7 @@ package funnel
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"time"
 
@@ -39,11 +40,14 @@ type Cost struct {
 	Output     float64 `json:"output"`
 	Reasoning  float64 `json:"reasoning"`
 	Priced     bool    `json:"priced"`
-	Estimated  bool    `json:"estimated,omitempty"`
-	Model      string  `json:"model,omitempty"`
-	Tier       string  `json:"tier,omitempty"`
-	Note       string  `json:"note,omitempty"`
-	Version    string  `json:"version,omitempty"`
+	// Estimate is a rough upper bound on the cost of a request whose upstream
+	// reported no usage. It stays apart from the reported cost above, so the
+	// request still counts as unpriced.
+	Estimate float64 `json:"estimate,omitempty"`
+	Model    string  `json:"model,omitempty"`
+	Tier     string  `json:"tier,omitempty"`
+	Note     string  `json:"note,omitempty"`
+	Version  string  `json:"version,omitempty"`
 }
 type DailyUsage struct {
 	Day      string `json:"day"`
@@ -89,7 +93,7 @@ func (s usageSeries) add(r RequestLog) {
 	if old, ok := s.m[k]; ok {
 		v = old
 	}
-	v.addRequest(r)
+	v.add(*r.Tokens, *r.Cost)
 	s.m[k] = v
 }
 
@@ -106,13 +110,13 @@ func (d *diskState) pruneHourly() {
 }
 
 type UsageTotals struct {
-	Tokens            Tokens `json:"tokens"`
-	Cost              Cost   `json:"cost"`
-	Requests          int    `json:"requests"`
-	Unpriced          int    `json:"unpriced"`
-	EstimatedRequests int    `json:"estimatedRequests,omitempty"`
-	// Stored independently so filtering survives request-log eviction.
-	Confirmed *UsageTotals `json:"confirmed,omitempty"`
+	Tokens   Tokens `json:"tokens"`
+	Cost     Cost   `json:"cost"`
+	Requests int    `json:"requests"`
+	Unpriced int    `json:"unpriced"`
+	// Estimated counts the unpriced requests that carry an estimate. Their
+	// estimates add up in Cost.Estimate.
+	Estimated int `json:"estimated,omitempty"`
 }
 
 func (v *UsageTotals) add(tokens Tokens, cost Cost) {
@@ -121,6 +125,9 @@ func (v *UsageTotals) add(tokens Tokens, cost Cost) {
 	v.addCost(cost)
 	if !cost.Priced {
 		v.Unpriced++
+	}
+	if cost.Estimate > 0 {
+		v.Estimated++
 	}
 }
 
@@ -132,10 +139,37 @@ func (v *UsageTotals) addCost(cost Cost) {
 	v.Cost.CacheWrite += cost.CacheWrite
 	v.Cost.Output += cost.Output
 	v.Cost.Reasoning += cost.Reasoning
-	if cost.Estimated {
-		v.Cost.Estimated = true
-		v.EstimatedRequests++
+	v.Cost.Estimate += cost.Estimate
+}
+
+const missingUsageNote = "The upstream reported no token usage"
+
+// estimateMissingUsage returns a rough upper bound on the cost of a custom
+// request whose upstream reported no token usage, or zero when there is too
+// little to go on. It is the 90th percentile among the 20 most recent priced
+// requests of the last 72 hours with the same client key, upstream key and
+// model, and it needs three of them. The request may have cost nothing, and
+// it may have cost more.
+func (d *diskState) estimateMissingUsage(r RequestLog) float64 {
+	if r.KeyID == "" || r.AccountID == "" || r.Model == "" {
+		return 0
 	}
+	var costs []float64
+	for i := len(d.Requests) - 1; i >= 0 && len(costs) < 20; i-- {
+		peer := d.Requests[i]
+		if r.At.Sub(peer.At) > 72*time.Hour {
+			break
+		}
+		if peer.KeyID == r.KeyID && peer.ConnectionID == r.ConnectionID && peer.AccountID == r.AccountID && peer.Model == r.Model &&
+			peer.Status < 400 && peer.Cost != nil && peer.Cost.Priced && peer.Cost.Max > 0 {
+			costs = append(costs, peer.Cost.Max)
+		}
+	}
+	if len(costs) < 3 {
+		return 0
+	}
+	sort.Float64s(costs)
+	return costs[(len(costs)*9+9)/10-1]
 }
 
 // reprice estimates retained requests that had no price when they completed,
@@ -145,21 +179,33 @@ func (v *UsageTotals) addCost(cost Cost) {
 func (d *diskState) reprice() bool {
 	changed := false
 	for i, r := range d.Requests {
-		if r.Tokens == nil || r.Cost == nil || r.Cost.Priced || missingCustomUsage(r) {
+		if r.Tokens == nil || r.Cost == nil || r.Cost.Priced {
 			continue
 		}
 		cost := estimateCost(r.Provider, r.Cost.Model, r.Cost.Tier, *r.Tokens, r.At)
 		if !cost.Priced {
 			continue
 		}
-		d.replaceUnpricedCost(i, cost)
+		d.Requests[i].Cost = &cost
 		changed = true
-	}
-	// Resolve measured usage first so it can supply reference samples.
-	for i, r := range d.Requests {
-		if cost := d.estimateMissingUsage(r); cost != nil {
-			d.replaceUnpricedCost(i, *cost)
-			changed = true
+		// Hours older than two days are already gone.
+		for _, s := range d.usageSeries() {
+			k, _ := s.bucket(r.At, r.Provider, r.KeyID)
+			if v, ok := s.m[k]; ok {
+				v.addCost(cost)
+				v.Unpriced--
+				s.m[k] = v
+			}
+		}
+		if v, ok := d.KeyUsage[r.KeyID]; ok {
+			v.addCost(cost)
+			v.Unpriced--
+			d.KeyUsage[r.KeyID] = v
+		}
+		if v, ok := d.AccountUsage[r.ConnectionID][r.AccountID]; ok {
+			v.addCost(cost)
+			v.Unpriced--
+			d.AccountUsage[r.ConnectionID][r.AccountID] = v
 		}
 	}
 	return changed
@@ -174,7 +220,7 @@ func (d *diskState) recordUsage(r RequestLog) {
 	for _, s := range d.usageSeries() {
 		s.add(r)
 	}
-	d.addKeyUsage(r)
+	d.addKeyUsage(r.KeyID, *r.Tokens, *r.Cost)
 	d.addAccountUsage(r)
 	d.pruneHourly()
 }
@@ -190,17 +236,17 @@ func (d *diskState) addAccountUsage(r RequestLog) {
 		d.AccountUsage[r.ConnectionID] = map[string]UsageTotals{}
 	}
 	v := d.AccountUsage[r.ConnectionID][r.AccountID]
-	v.addRequest(r)
+	v.add(*r.Tokens, *r.Cost)
 	d.AccountUsage[r.ConnectionID][r.AccountID] = v
 }
 
-func (d *diskState) addKeyUsage(r RequestLog) {
+func (d *diskState) addKeyUsage(keyID string, tokens Tokens, cost Cost) {
 	if d.KeyUsage == nil {
 		d.KeyUsage = map[string]UsageTotals{}
 	}
-	v := d.KeyUsage[r.KeyID]
-	v.addRequest(r)
-	d.KeyUsage[r.KeyID] = v
+	v := d.KeyUsage[keyID]
+	v.add(tokens, cost)
+	d.KeyUsage[keyID] = v
 }
 
 // Only opaque internal identifiers enter the SDK's usage identity, never the
@@ -295,8 +341,8 @@ func (a *App) logRequest(entry RequestLog) {
 				return nil
 			}
 		}
-		if cost := d.estimateMissingUsage(entry); cost != nil {
-			entry.Cost = cost
+		if entry.Cost != nil && entry.Cost.Note == missingUsageNote {
+			entry.Cost.Estimate = d.estimateMissingUsage(entry)
 		}
 		d.Requests = append(d.Requests, entry)
 		if len(d.Requests) > 10000 {

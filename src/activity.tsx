@@ -13,10 +13,16 @@ import { providerNames, type Provider } from "./types";
 import { PrivateText, usePrivacy } from "./privacy";
 import { Dialog, ErrorMessage, ProviderIcon } from "./ui";
 import { PlanBadge } from "./accounts";
-import { compact, costLabel, money, TokenBreakdown } from "./metrics";
-import { requestCostForDisplay } from "./usage-data.ts";
+import {
+  compact,
+  costLabel,
+  money,
+  TokenBreakdown,
+  withEstimate,
+} from "./metrics";
 import {
   activityColumns,
+  useEstimates,
   useHourCycle,
   usePreferences,
   type ActivityColumn,
@@ -79,10 +85,10 @@ const speed = (r: RequestLog) =>
       ).toFixed(1)
     : "-";
 // One figure for the table; the full range lives in the details dialog.
-const costSummary = (cost: Cost) =>
-  !cost.priced
+const costSummary = (cost?: Cost) =>
+  !cost?.priced
     ? "Unpriced"
-    : !cost.estimated && cost.max - cost.min <= 0.00001
+    : cost.max - cost.min <= 0.00001
       ? money(cost.min)
       : `≈${money((cost.min + cost.max) / 2)}`;
 const dayLabel = (at: string) => {
@@ -110,10 +116,8 @@ export function ActivityLog({
   refreshId?: string;
 }) {
   const hourCycle = useHourCycle();
+  const estimates = useEstimates();
   const columns = usePreferences((state) => state.columns);
-  const includeEstimatedUsage = usePreferences(
-    (state) => state.includeEstimatedUsage,
-  );
   const setColumns = usePreferences((state) => state.setColumns);
   const [params, setParams] = useSearchParams();
   const show = (column: ActivityColumn) => columns.includes(column);
@@ -401,7 +405,7 @@ export function ActivityLog({
               const day = dayLabel(r.at);
               const failed = r.status >= 400;
               const provider = providerOf(r);
-              const cost = requestCostForDisplay(r, includeEstimatedUsage);
+              const cost = withEstimate(r.cost, estimates);
               return (
                 <Fragment key={r.id}>
                   {(index === 0 ||
@@ -493,13 +497,9 @@ export function ActivityLog({
                         )}
                         <TableCell
                           className="text-right tabular-nums"
-                          title={
-                            cost
-                              ? costLabel(cost)
-                              : "Excluded from confirmed usage"
-                          }
+                          title={r.tokens ? costLabel(cost) : undefined}
                         >
-                          {cost ? costSummary(cost) : "-"}
+                          {r.tokens ? costSummary(cost) : "-"}
                         </TableCell>
                       </>
                     )}
@@ -662,10 +662,7 @@ function RequestDetails({
   onClose: () => void;
 }) {
   const hourCycle = useHourCycle();
-  const includeEstimatedUsage = usePreferences(
-    (state) => state.includeEstimatedUsage,
-  );
-  const cost = requestCostForDisplay(r, includeEstimatedUsage);
+  const estimates = useEstimates();
   const sections: [string, [string, ReactNode][]][] = [
     [
       "Request",
@@ -708,12 +705,8 @@ function RequestDetails({
         ["Time to first token", duration(r.ttftMs)],
         ["Output speed", speed(r) === "-" ? "-" : `${speed(r)} tok/s`],
         [
-          "API-equivalent cost",
-          cost
-            ? costLabel(cost)
-            : r.tokens
-              ? "Excluded from confirmed usage"
-              : "-",
+          "Estimated API cost",
+          r.tokens ? costLabel(withEstimate(r.cost, estimates)) : "-",
         ],
       ],
     ],

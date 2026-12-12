@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { useHourCycle, usePreferences } from "./preferences.ts";
-import { usageForDisplay } from "./usage-data.ts";
+import { useEstimates, useHourCycle } from "./preferences.ts";
 import { HugeiconsIcon as Icon } from "@hugeicons/react";
 import {
   Add01Icon,
@@ -22,7 +21,12 @@ import { api, relative } from "./api";
 import { KeyForm } from "./forms";
 import { PrivateText } from "./privacy";
 import { CopyButton, ErrorMessage, ProviderIcon } from "./ui";
-import { compact, usageCostLabel, UsageMetrics } from "./metrics";
+import {
+  compact,
+  usageCostLabel,
+  UsageMetrics,
+  withEstimates,
+} from "./metrics";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -542,11 +546,9 @@ export function KeyUsageSummary({
   keys: PublicKey[];
   usage?: Record<string, UsageTotals>;
 }) {
-  const includeEstimatedUsage = usePreferences(
-    (state) => state.includeEstimatedUsage,
-  );
+  const estimates = useEstimates();
   const entries = keys.map((key) => {
-    const totals = usageForDisplay(usage[key.id], includeEstimatedUsage);
+    const totals = usage[key.id] && withEstimates(usage[key.id], estimates);
     return {
       key,
       totals,
@@ -566,8 +568,7 @@ export function KeyUsageSummary({
           entries.some(
             ({ totals }) =>
               totals &&
-              (totals.cost.estimated ||
-                totals.cost.max - totals.cost.min > 0.00001 ||
+              (totals.cost.max - totals.cost.min > 0.00001 ||
                 totals.unpriced > 0),
           );
         const title =
@@ -650,13 +651,9 @@ export function KeyUsageSummary({
                       ...sum.cost,
                       min: sum.cost.min + totals.cost.min,
                       max: sum.cost.max + totals.cost.max,
-                      estimated: sum.cost.estimated || totals.cost.estimated,
                     },
                     requests: sum.requests + totals.requests,
                     unpriced: sum.unpriced + totals.unpriced,
-                    estimatedRequests:
-                      (sum.estimatedRequests ?? 0) +
-                      (totals.estimatedRequests ?? 0),
                   },
           undefined,
         );

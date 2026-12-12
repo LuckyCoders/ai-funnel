@@ -13,9 +13,8 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { AccountUsage, PublicConnection } from "./types.ts";
 import { api } from "./api.ts";
-import { compact, usageCostLabel } from "./metrics.tsx";
-import { usePreferences } from "./preferences.ts";
-import { usageForDisplay } from "./usage-data.ts";
+import { compact, usageCostLabel, withEstimates } from "./metrics.tsx";
+import { useEstimates } from "./preferences.ts";
 import { Dialog, ErrorMessage, ProviderIcon } from "./ui.tsx";
 import { PrivateText } from "./privacy.tsx";
 import { cn } from "@/lib/utils";
@@ -291,9 +290,7 @@ export function CustomUsageOverview({
   connections: PublicConnection[];
   usage?: AccountUsage;
 }) {
-  const includeEstimatedUsage = usePreferences(
-    (state) => state.includeEstimatedUsage,
-  );
+  const estimates = useEstimates();
   return (
     <div className="flex min-w-0 flex-col gap-5">
       {connections.map((c) => (
@@ -319,17 +316,14 @@ export function CustomUsageOverview({
                 <TableHeader>
                   <TableRow>
                     <TableHead>Upstream key</TableHead>
-                    <TableHead className="text-right">
-                      API-equivalent cost
-                    </TableHead>
+                    <TableHead className="text-right">Estimated cost</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {c.accounts.map((account) => {
-                    const totals = usageForDisplay(
-                      usage?.[c.id]?.[account.id],
-                      includeEstimatedUsage,
-                    );
+                    const reported = usage?.[c.id]?.[account.id];
+                    const totals =
+                      reported && withEstimates(reported, estimates);
                     const requests = totals?.requests ?? 0;
                     const unpriced = totals?.unpriced ?? 0;
                     return (
@@ -367,11 +361,7 @@ export function CustomUsageOverview({
             </div>
           </CardContent>
           <CardFooter className="text-xs text-muted-foreground">
-            All time ·{" "}
-            {includeEstimatedUsage
-              ? "Including incomplete usage"
-              : "Reported usage only"}{" "}
-            · API-equivalent USD
+            All time · API price estimates in USD
           </CardFooter>
         </Card>
       ))}

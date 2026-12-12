@@ -305,7 +305,7 @@ func NewStore(dir, admin string) (*Store, error) {
 		// Older versions only retained per-key attribution in request metadata.
 		for _, r := range s.state.Requests {
 			if r.KeyID != "" && r.Tokens != nil && r.Cost != nil {
-				s.state.addKeyUsage(r)
+				s.state.addKeyUsage(r.KeyID, *r.Tokens, *r.Cost)
 			}
 		}
 	}
@@ -315,9 +315,6 @@ func NewStore(dir, admin string) (*Store, error) {
 		for _, r := range s.state.Requests {
 			s.state.addAccountUsage(r)
 		}
-	}
-	if s.state.backfillConfirmedUsage() {
-		upgraded = true
 	}
 	// Prices ship with the binary, so a restart is when new ones can apply.
 	// Runs after the rebuilds above, which count requests at their stored cost.

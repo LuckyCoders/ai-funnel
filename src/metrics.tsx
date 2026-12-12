@@ -1,6 +1,5 @@
 import { useState } from "react";
-import { useHourCycle, usePreferences } from "./preferences.ts";
-import { usageForDisplay } from "./usage-data.ts";
+import { useEstimates, useHourCycle } from "./preferences.ts";
 import { Menu } from "@base-ui/react/menu";
 import { HugeiconsIcon as Icon } from "@hugeicons/react";
 import { ArrowDown01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
@@ -53,31 +52,36 @@ export const money = (n: number, precision?: number) =>
       }).format(n);
 export function costLabel(c?: Cost) {
   if (!c?.priced) return "Unpriced";
-  const prefix = c.estimated ? "≈" : "";
-  if (c.max - c.min <= 0.00001) return `${prefix}${money(c.min)}`;
+  if (c.max - c.min <= 0.00001) return money(c.min);
   let low = money(c.min),
     high = money(c.max);
   if (low === high) {
     low = money(c.min, 4);
     high = money(c.max, 4);
   }
-  return `${prefix}${low} to ${high}`;
+  return `${low} to ${high}`;
 }
-const summaryMoney = new Intl.NumberFormat(undefined, {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-export function costSummaryLabel(c?: Cost) {
-  if (!c?.priced) return "Unpriced";
-  const approximate = c.estimated || c.max - c.min > 0.00001;
-  return `${approximate ? "≈" : ""}${summaryMoney.format((c.min + c.max) / 2)}`;
+// With estimates on, a request that reported no usage counts as costing
+// between nothing and its estimate, instead of as unpriced.
+export const withEstimate = (cost: Cost | undefined, on: boolean) =>
+  on && cost && !cost.priced && cost.estimate
+    ? { ...cost, priced: true, min: 0, max: cost.estimate }
+    : cost;
+export function withEstimates<T extends UsageTotals>(totals: T, on: boolean) {
+  if (!on || !totals.estimated) return totals;
+  return {
+    ...totals,
+    unpriced: totals.unpriced - totals.estimated,
+    cost: {
+      ...totals.cost,
+      max: totals.cost.max + (totals.cost.estimate ?? 0),
+    },
+  };
 }
 export function usageCostLabel(totals?: UsageTotals) {
   if (!totals) return money(0);
   if (totals.unpriced && totals.unpriced === totals.requests) return "Unpriced";
-  return `${costSummaryLabel({ ...totals.cost, priced: true })}${totals.unpriced ? " +" : ""}`;
+  return `${costLabel({ ...totals.cost, priced: true })}${totals.unpriced ? " +" : ""}`;
 }
 export const buckets = [
   "input",
@@ -130,7 +134,7 @@ function usageRows(
   daily: Record<string, DailyUsage> = {},
   hourly: Record<string, DailyUsage> = {},
   include: (provider: string) => boolean = () => true,
-  includeEstimatedUsage = false,
+  estimates = false,
 ) {
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
@@ -160,8 +164,8 @@ function usageRows(
       cost: Record<(typeof buckets)[number], number>;
       min: number;
       max: number;
+      estimate: number;
       unpriced: number;
-      estimated: number;
       requests: number;
     }
   >();
@@ -180,8 +184,8 @@ function usageRows(
       },
       min: 0,
       max: 0,
+      estimate: 0,
       unpriced: 0,
-      estimated: 0,
       requests: 0,
     });
     if (isHourly) date.setUTCHours(date.getUTCHours() + 1);
@@ -190,21 +194,22 @@ function usageRows(
   }
   for (const value of Object.values((isHourly ? hourly : daily) ?? {})) {
     if (!include(value.provider)) continue;
-    const totals = usageForDisplay(value, includeEstimatedUsage);
-    if (!totals) continue;
     const date = new Date(isHourly ? (value.hour ?? "") : value.day);
     if (Number.isNaN(date.getTime()) || date < start || date > end) continue;
     const row = rows.get(key(date));
     if (!row) continue;
     for (const k of [...buckets, "total"] as const)
-      row.tokens[k] += totals.tokens[k];
+      row.tokens[k] += value.tokens[k];
     for (const k of buckets)
-      if (k !== "unclassified") row.cost[k] += totals.cost[k];
-    row.min += totals.cost.min;
-    row.max += totals.cost.max;
-    row.unpriced += totals.unpriced;
-    row.estimated += totals.cost.estimated ? 1 : 0;
-    row.requests += totals.requests;
+      if (k !== "unclassified") row.cost[k] += value.cost[k];
+    row.min += value.cost.min;
+    row.max += value.cost.max;
+    row.unpriced += value.unpriced;
+    if (estimates && value.estimated) {
+      row.estimate += value.cost.estimate ?? 0;
+      row.unpriced -= value.estimated;
+    }
+    row.requests += value.requests;
   }
   return { rows: [...rows.values()], isHourly, monthly };
 }
@@ -262,9 +267,7 @@ export function UsageMetrics({
   const [period, setPeriod] = useState<Period>("7d");
   const [selected, setSelected] = useState<Provider[]>([]);
   const hourCycle = useHourCycle();
-  const includeEstimatedUsage = usePreferences(
-    (state) => state.includeEstimatedUsage,
-  );
+  const estimates = useEstimates();
   const connected = [...new Set(connections.map((c) => c.provider))];
   // No provider selected means no filter.
   const active = selected.filter((p) => connected.includes(p));
@@ -275,7 +278,7 @@ export function UsageMetrics({
     daily,
     hourly,
     shown,
-    includeEstimatedUsage,
+    estimates,
   );
   const scope = [periods[period], ...active.map((p) => providerNames[p])].join(
     " · ",
@@ -297,22 +300,21 @@ export function UsageMetrics({
   const total = zeroTokens();
   let min = 0,
     max = 0,
+    estimate = 0,
     unpriced = 0,
-    estimated = 0,
     requests = 0;
   for (const r of rows) {
     for (const k of [...buckets, "total"] as const) total[k] += r.tokens[k];
     min += r.min;
     max += r.max;
+    estimate += r.estimate;
     unpriced += r.unpriced;
-    estimated += r.estimated;
     requests += r.requests;
   }
   const cost: Cost = {
     min,
-    max,
+    max: max + estimate,
     priced: true,
-    estimated: estimated > 0,
     input: 0,
     cacheRead: 0,
     cacheWrite: 0,
@@ -430,13 +432,13 @@ export function UsageMetrics({
         <Card key={kind} size="sm" className="gap-2 py-3">
           <CardHeader>
             <CardTitle>
-              {kind === "tokens" ? "Tokens" : "API-equivalent cost"}{" "}
+              {kind === "tokens" ? "Tokens" : "Estimated API cost"}{" "}
               <span className="text-muted-foreground">· {scope}</span>
             </CardTitle>
             <CardDescription>
               {kind === "tokens"
                 ? `${compact(total.cacheRead)} cache read · ${total.total ? Math.round((total.cacheRead / total.total) * 100) : 0}% of tokens`
-                : `USD · ${includeEstimatedUsage ? "Including incomplete usage" : "Reported usage only"}${unpriced ? ` · ${unpriced} unpriced ${unpriced === 1 ? "request" : "requests"}` : ""}`}
+                : `USD${unpriced ? ` · ${unpriced} unpriced ${unpriced === 1 ? "request" : "requests"}` : ""}`}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex min-w-0 flex-col gap-3">
@@ -458,7 +460,7 @@ export function UsageMetrics({
                     ? money(0)
                     : unpriced === requests
                       ? "Unpriced"
-                      : `${costSummaryLabel(cost)}${unpriced ? " +" : ""}`}
+                      : `${costLabel(cost)}${unpriced ? " +" : ""}`}
               </TooltipTrigger>
               <TooltipContent side="bottom" align="start">
                 {kind === "tokens" ? (
@@ -483,14 +485,13 @@ export function UsageMetrics({
                         </div>
                       ))}
                     {max > min && (
-                      <>
-                        <p>Calculation range: {costLabel(cost)}</p>
-                        <p>
-                          {estimated
-                            ? "Includes rough ranges for requests without reported token usage. Actual cost may fall outside these ranges."
-                            : "Cache writes: short-to-long retention range"}
-                        </p>
-                      </>
+                      <p>Cache writes: short-to-long retention range</p>
+                    )}
+                    {estimate > 0 && (
+                      <p>
+                        Up to {money(estimate)} is a rough estimate for requests
+                        that reported no usage
+                      </p>
                     )}
                     <p className="text-muted-foreground">
                       Public API price estimates

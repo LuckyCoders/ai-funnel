@@ -187,3 +187,48 @@ func TestHourlyHistoryUpgrade(t *testing.T) {
 		}
 	}
 }
+
+// A custom request that reported no usage gets a rough upper bound from
+// similar priced requests. The bound stays out of the reported cost, and the
+// request stays unpriced.
+func TestMissingUsageEstimate(t *testing.T) {
+	store, err := NewStore(t.TempDir(), "estimate-test-admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{store: store, core: core.NewManager(store, nil, nil)}
+	at := now()
+	log := func(id, key, model string, max float64) {
+		entry := RequestLog{ID: id, At: at, Provider: "custom", ConnectionID: "conn", AccountID: "upstream", KeyID: key, Model: model, Status: 200, Tokens: &Tokens{}, Cost: &Cost{Note: missingUsageNote}}
+		if max > 0 {
+			entry.Tokens, entry.Cost = &Tokens{Input: 100, Total: 100}, &Cost{Min: max, Max: max, Priced: true}
+		}
+		a.logRequest(entry)
+	}
+	log("a", "key", "gpt", .1)
+	log("b", "key", "gpt", .3)
+	// Two similar requests are too few to go on.
+	log("too-few", "key", "gpt", 0)
+	log("c", "key", "gpt", .2)
+	// Another key's or model's requests are not similar.
+	log("other-key", "other", "gpt", 9)
+	log("other-model", "key", "gpt-large", 9)
+	log("estimated", "key", "gpt", 0)
+	d := store.read()
+	cost := map[string]Cost{}
+	for _, r := range d.Requests {
+		cost[r.ID] = *r.Cost
+	}
+	if cost["too-few"].Estimate != 0 || cost["estimated"].Estimate != .3 || cost["estimated"].Priced {
+		t.Fatalf("estimates: too few %+v, estimated %+v", cost["too-few"], cost["estimated"])
+	}
+	// The priced requests of this key add up to 9.6, with or without an estimate.
+	for name, totals := range map[string]UsageTotals{
+		"key":       d.KeyUsage["key"],
+		"key daily": d.KeyDaily[at.Format("2006-01-02")+"|custom|key"].UsageTotals,
+	} {
+		if totals.Unpriced != 2 || totals.Estimated != 1 || totals.Cost.Estimate != .3 || math.Abs(totals.Cost.Max-9.6) > 1e-9 {
+			t.Fatalf("%s totals: %+v", name, totals)
+		}
+	}
+}
