@@ -554,30 +554,6 @@ export function KeyForm({
             </FieldDescription>
           </Field>
         )}
-        <Field className={rowLayout}>
-          <FieldContent>
-            <FieldLabel htmlFor={`${formId}-request-body-limit`}>
-              Request size limit (MiB)
-            </FieldLabel>
-            <FieldDescription id={`${formId}-request-body-description`}>
-              Set 1 to 1024 MiB, or leave empty for the 50 MiB server default.
-              Applies after decompression too. Upstream limits still apply.
-            </FieldDescription>
-          </FieldContent>
-          <Input
-            id={`${formId}-request-body-limit`}
-            name="maxRequestBodyMiB"
-            type="number"
-            min="1"
-            max="1024"
-            step="1"
-            placeholder="Server default (50)"
-            value={requestBodyLimit}
-            onChange={(e) => setRequestBodyLimit(e.target.value)}
-            aria-describedby={`${formId}-request-body-description`}
-            disabled={busy}
-          />
-        </Field>
         <FieldGroup className={cn(inline ? "gap-6" : "sm:flex-row")}>
           <Field className={rowLayout}>
             <FieldLabel htmlFor={`${formId}-daily-limit`}>
@@ -608,6 +584,23 @@ export function KeyForm({
               }
               value={expiresAt}
               onChange={(e) => setExpiresAt(e.target.value)}
+              disabled={busy}
+            />
+          </Field>
+          <Field className={rowLayout}>
+            <FieldLabel htmlFor={`${formId}-request-size`}>
+              Request size limit (MiB)
+            </FieldLabel>
+            <Input
+              id={`${formId}-request-size`}
+              name="maxRequestBodyMiB"
+              type="number"
+              min="1"
+              max="1024"
+              step="1"
+              placeholder="50"
+              value={requestBodyLimit}
+              onChange={(e) => setRequestBodyLimit(e.target.value)}
               disabled={busy}
             />
           </Field>

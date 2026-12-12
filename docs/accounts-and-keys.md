@@ -66,7 +66,7 @@ Claude lists resets only for its own CLI, and can require a recent version. Acco
 
 Selecting a key opens its **Usage** tab, with the same token and cost graphs as the Usage page limited to that key. Its **Settings** tab holds the editor. You can change the name, providers, accounts, models, daily request cap, request size limit and expiry. The key value and usage history stay the same, and changes apply to the next request or WebSocket turn.
 
-**Request size limit (MiB)** accepts a whole number from 1 to 1024, below or above the default. Leave it empty to inherit the server default of 50 MiB. Both compressed and decoded request bodies must fit. Oversized requests return 413 before dispatch and do not consume the key's daily request allowance. This setting cannot increase a reverse proxy's or upstream service's limit. The API field is `maxRequestBodyMiB`; omit it in a patch to preserve the saved value, or send `null` to restore the default.
+**Request size limit (MiB)** takes a whole number from 1 to 1024. Empty uses the 50 MiB default. The body has to fit both as sent and after decompression. A larger request gets a 413 before it reaches the provider, and does not count against the daily cap. Requests are held in memory, so give the server memory to match a high limit. A reverse proxy or the provider can still accept less. The API field is `maxRequestBodyMiB`: leave it out of a patch to keep the saved value, or send `null` for the default.
 
 **Custom routing** under a provider replaces the routing from **Settings** for this key, for example a priority order of a main account followed by backups. See [Routing](routing.md).
 

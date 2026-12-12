@@ -79,6 +79,28 @@ func (a *App) keyHubToken(c *gin.Context, id string, issue bool) {
 	}
 }
 
+// providerBodyLimit returns the request size limit, in bytes, of the client
+// key with this value, and whether there is such a key. It reads only the
+// key, so sizing a request neither reserves it nor copies the usage history.
+func (s *Store) providerBodyLimit(value string) (int64, bool) {
+	hash := digest(value)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, k := range s.state.Keys {
+		if value != "" && k.Hash == hash {
+			if k.MaxRequestBodyMiB != nil {
+				return int64(*k.MaxRequestBodyMiB) << 20, true
+			}
+			return defaultProviderBodyBytes, true
+		}
+	}
+	return defaultProviderBodyBytes, false
+}
+
+func requestBodyLimitMessage(limit int64) string {
+	return fmt.Sprintf("Request body too large. Maximum for this key: %d MiB.", limit>>20)
+}
+
 func validateKey(k Key, connections map[string]Connection, accounts map[string]string) error {
 	if k.MaxRequestBodyMiB != nil && (*k.MaxRequestBodyMiB < 1 || *k.MaxRequestBodyMiB > maxProviderBodyBytes>>20) {
 		return fmt.Errorf("Request size limit must be a whole number from 1 to %d MiB, or empty for the server default.", maxProviderBodyBytes>>20)

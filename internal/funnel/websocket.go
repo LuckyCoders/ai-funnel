@@ -30,7 +30,8 @@ func (p *websocketAccess) Authenticate(ctx context.Context, r *http.Request) (*s
 	var payload struct {
 		Model string `json:"model"`
 	}
-	limit := p.app.store.providerBodyLimit(bearer(r))
+	// The key's current limit, so an edit applies to the next turn.
+	limit, _ := p.app.store.providerBodyLimit(bearer(r))
 	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if int64(len(body)) > limit {
 		return nil, sdkaccess.NewDeniedError(requestBodyLimitMessage(limit), http.StatusRequestEntityTooLarge)
