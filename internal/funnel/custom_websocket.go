@@ -108,7 +108,7 @@ func customWebsocketError(conn *websocket.Conn, status int, message string) erro
 	return customWebsocketWrite(conn, body)
 }
 
-func (a *App) customWebsocket(c *gin.Context, conn Connection, grant Grant, keyID string) {
+func (a *App) customWebsocket(c *gin.Context, conn Connection, keyID string) {
 	if conn.WireAPI != customWireResponses || !conn.SupportsStreaming || !conn.SupportsWebSockets {
 		fail(c, 404, "WebSockets are not enabled on this Responses connection.")
 		return
@@ -169,9 +169,6 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, grant Grant, keyI
 		}
 		pending.Status, pending.ErrorCode = status, errorCode
 		pending.DurationMs = time.Since(started).Milliseconds()
-		if pending.Tokens == nil {
-			pending.Tokens, pending.Cost = &Tokens{}, &Cost{Note: "The upstream reported no token usage"}
-		}
 		a.logRequest(*pending)
 		pending = nil
 	}
@@ -197,10 +194,7 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, grant Grant, keyI
 			case pending != nil:
 				status, message = 409, "Wait for the current response to finish."
 			default:
-				fresh, _, _, status, message = a.authorizeProvider("custom", conn.ID, bearer(c.Request), model, true, &grant)
-				if status == 200 && (fresh.BaseURL != conn.BaseURL || fresh.WireAPI != customWireResponses || !fresh.SupportsStreaming || !fresh.SupportsWebSockets) {
-					status, message = 403, "Connection settings changed. Reconnect the WebSocket."
-				}
+				fresh, _, _, status, message = a.authorizeProvider("custom", conn.ID, bearer(c.Request), model, true, nil, &conn)
 				if status != 200 {
 					a.logRequest(RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID,
 						Provider: "custom", Model: model, Transport: "WS", Status: status, ErrorCode: "access_denied"})
@@ -214,7 +208,9 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, grant Grant, keyI
 			}
 			started = time.Now()
 			pending = &RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID, Model: model,
-				Provider: "custom", Transport: "WS", AccountID: account.ID, AccountName: fresh.CustomAccounts[0].Name, Plan: "Upstream key"}
+				Provider: "custom", Transport: "WS", AccountID: account.ID, AccountName: fresh.CustomAccounts[0].Name, Plan: "Upstream key",
+				// Until the response reports its usage, the turn counts as unpriced.
+				Tokens: &Tokens{}, Cost: &Cost{Note: "The upstream reported no token usage"}}
 			if customWebsocketWrite(upstream, body) != nil {
 				finish(502, "custom_upstream_transport")
 				_ = customWebsocketError(downstream, 502, "Custom provider WebSocket disconnected.")
@@ -241,16 +237,24 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, grant Grant, keyI
 				return
 			}
 			// The event that ends a response also carries its usage.
-			if kind := str(event["type"]); pending != nil && contains([]string{"response.completed", "response.incomplete", "response.failed", "error"}, kind) {
-				if responseModel, tier, tokens, _ := readCustomUsage(frame.body, false); tokens != nil {
+			if kind := str(event["type"]); pending != nil && contains([]string{"response.completed", "response.done", "response.incomplete", "response.failed", "error"}, kind) {
+				responseModel, tier, tokens, _ := readCustomUsage(frame.body, false)
+				if tokens != nil {
 					cost := estimateCost("custom", cmp.Or(responseModel, pending.Model), tier, *tokens, pending.At)
 					pending.Tokens, pending.Cost = tokens, &cost
 				}
 				status, code := 200, ""
 				if kind == "response.failed" || kind == "error" {
 					status, code = 502, "custom_upstream_error"
-					if value, ok := event["status"].(float64); kind == "error" && ok && value >= 400 && value <= 599 {
+				}
+				// An error event refuses the turn, as an HTTP error status does,
+				// so it is not counted as usage unless it reports some.
+				if kind == "error" {
+					if value, ok := event["status"].(float64); ok && value >= 400 && value <= 599 {
 						status = int(value)
+					}
+					if tokens == nil {
+						pending.Tokens, pending.Cost = nil, nil
 					}
 				}
 				finish(status, code)

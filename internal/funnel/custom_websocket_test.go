@@ -151,6 +151,8 @@ func TestCustomWebsocketTurnsAndAccounting(t *testing.T) {
 	if body := <-f.bodies; string(body) != first {
 		t.Fatalf("request changed: %s", body)
 	}
+	// An edit that still allows the model and the upstream key keeps the socket.
+	f.edit(t, func(d *diskState) { d.Keys["client"].Grants[0].Models = []string{"model-a", "model-b"} })
 	customWSSend(t, ws, `{"type":"response.append","input":[{"type":"function_call_output","call_id":"call_1","output":"ok"}]}`)
 	customWSRead(t, ws, "response.completed", 0)
 	if body := <-f.bodies; !strings.Contains(string(body), `"model":"model-a"`) || !strings.Contains(string(body), `"function_call_output"`) {
@@ -256,8 +258,8 @@ func TestCustomWebsocketFreshPolicy(t *testing.T) {
 			f.edit(t, test.edit)
 			customWSSend(t, ws, payload)
 			customWSRead(t, ws, "error", test.status)
-			if f.requests.Load() != 1 || f.upgrades.Load() != 1 {
-				t.Fatalf("policy bypassed: requests=%d upgrades=%d", f.requests.Load(), f.upgrades.Load())
+			if used := f.store.read().Usage[usageID("client")]; f.requests.Load() != 1 || f.upgrades.Load() != 1 || used != 1 {
+				t.Fatalf("policy bypassed or refused turn counted: requests=%d upgrades=%d used=%d", f.requests.Load(), f.upgrades.Load(), used)
 			}
 		})
 	}
@@ -353,7 +355,8 @@ func TestCustomWebsocketForwardsUpstreamError(t *testing.T) {
 		t.Fatalf("upstream error changed: %s", body)
 	}
 	d := f.store.read()
-	if len(d.Requests) != 1 || d.Requests[0].Status != 429 || d.Requests[0].ErrorCode != "custom_upstream_error" || f.requests.Load() != 1 {
+	// A refused turn is not counted as usage, as with an HTTP error status.
+	if len(d.Requests) != 1 || d.Requests[0].Status != 429 || d.Requests[0].ErrorCode != "custom_upstream_error" || d.Requests[0].Tokens != nil || f.requests.Load() != 1 {
 		t.Fatalf("upstream error lost or retried: %+v", d.Requests)
 	}
 }

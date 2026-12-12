@@ -387,7 +387,7 @@ func (a *App) provider(c *gin.Context) {
 			return
 		}
 	}
-	conn, grant, keyID, status, message := a.authorizeProvider(provider, id, value, model, !isWS, nil)
+	conn, grant, keyID, status, message := a.authorizeProvider(provider, id, value, model, !isWS, nil, nil)
 	if status != 200 {
 		if keyID != "" {
 			a.logRequest(RequestLog{ID: token()[:24], At: now(), ConnectionID: id, Provider: provider, KeyID: keyID, Model: model, Status: status, Transport: "HTTP", ErrorCode: "access_denied"})
@@ -397,7 +397,7 @@ func (a *App) provider(c *gin.Context) {
 	}
 	if isWS {
 		if conn.isCustom() {
-			a.customWebsocket(c, conn, grant, keyID)
+			a.customWebsocket(c, conn, keyID)
 		} else {
 			a.websocket(c, conn, grant, keyID)
 		}
@@ -484,7 +484,11 @@ func (a *App) RefreshAll(ctx context.Context) {
 	}
 }
 
-func (a *App) authorizeProvider(provider, id, value, model string, reserve bool, expected *Grant) (conn Connection, grant Grant, keyID string, status int, message string) {
+// authorizeProvider checks a request against the client key's current access
+// and, with reserve, counts it against the daily cap. A turn on an open
+// WebSocket passes what it opened with: the grant for the SDK's providers,
+// which must be unchanged, or the connection for a custom one.
+func (a *App) authorizeProvider(provider, id, value, model string, reserve bool, expected *Grant, socket *Connection) (conn Connection, grant Grant, keyID string, status int, message string) {
 	for _, k := range a.store.read().Keys {
 		if value != "" && k.Hash == digest(value) {
 			keyID = k.ID
@@ -533,14 +537,18 @@ func (a *App) authorizeProvider(provider, id, value, model string, reserve bool,
 				return fmt.Errorf("denied")
 			}
 			allowed := grant.AccountIDs
-			if expected != nil {
-				// Keep a duplex socket on its original upstream credential, while
-				// checking that the current grant still permits that account.
-				if len(expected.AccountIDs) != 1 || (allowed != nil && !contains(allowed, expected.AccountIDs[0])) {
+			if socket != nil {
+				// The socket stays on the upstream and the key it opened with.
+				if conn.BaseURL != socket.BaseURL || conn.WireAPI != customWireResponses || !conn.SupportsStreaming || !conn.SupportsWebSockets {
+					status, message = 403, "Connection settings changed. Reconnect the WebSocket."
+					return fmt.Errorf("denied")
+				}
+				pinned := socket.CustomAccounts[0].ID
+				if allowed != nil && !contains(allowed, pinned) {
 					status, message = 403, "Account access changed. Reconnect the WebSocket."
 					return fmt.Errorf("denied")
 				}
-				allowed = expected.AccountIDs
+				allowed = []string{pinned}
 			}
 			account := pickCustomAccount(conn, allowed)
 			if account == nil {
