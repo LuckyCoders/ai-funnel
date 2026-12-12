@@ -13,11 +13,17 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-const maxProviderBodyBytes = 16 << 20
+// A key's request size limit is the default unless the key sets its own, up
+// to the maximum. Bodies are held in memory, compressed and decoded.
+const (
+	defaultProviderBodyBytes = 50 << 20
+	maxProviderBodyBytes     = 1024 << 20
+)
 
 // Bound both wire bytes and decoded JSON before inspecting model access.
-func readProviderBody(c *gin.Context) ([]byte, int, error) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxProviderBodyBytes)
+// A 413 means one of them is over the limit.
+func readProviderBody(c *gin.Context, limit int64) ([]byte, int, error) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 	raw, err := io.ReadAll(c.Request.Body)
 	if err != nil {
 		var sizeError *http.MaxBytesError
@@ -38,7 +44,10 @@ func readProviderBody(c *gin.Context) ([]byte, int, error) {
 		defer decoder.Close()
 		reader = decoder
 	case "zstd":
-		decoder, err := zstd.NewReader(reader, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(maxProviderBodyBytes))
+		// The decoder's limit also caps the window, which can be larger than
+		// the body. 16 MiB is what every key accepted before limits were per
+		// key. The read below enforces a limit under that.
+		decoder, err := zstd.NewReader(reader, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(max(limit, 16<<20))))
 		if err != nil {
 			return nil, 400, err
 		}
@@ -47,9 +56,13 @@ func readProviderBody(c *gin.Context) ([]byte, int, error) {
 	default:
 		return nil, 415, fmt.Errorf("unsupported content encoding")
 	}
-	body, err := io.ReadAll(io.LimitReader(reader, maxProviderBodyBytes+1))
-	if len(body) > maxProviderBodyBytes {
+	body, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if int64(len(body)) > limit {
 		return nil, 413, fmt.Errorf("decoded body too large")
+	}
+	// A zstd frame that declares a size over the limit fails here instead.
+	if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
+		return nil, 413, err
 	}
 	if err != nil {
 		return nil, 400, err

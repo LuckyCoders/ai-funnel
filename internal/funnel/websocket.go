@@ -30,7 +30,13 @@ func (p *websocketAccess) Authenticate(ctx context.Context, r *http.Request) (*s
 	var payload struct {
 		Model string `json:"model"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&payload); err != nil || payload.Model == "" {
+	// The key's current limit, so an edit applies to the next turn.
+	limit, _ := p.app.store.providerBodyLimit(bearer(r))
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if int64(len(body)) > limit {
+		return nil, sdkaccess.NewDeniedError(requestBodyLimitMessage(limit), http.StatusRequestEntityTooLarge)
+	}
+	if err != nil || json.Unmarshal(body, &payload) != nil || payload.Model == "" {
 		return nil, sdkaccess.NewDeniedError("Supply a model in the JSON request.", 400)
 	}
 	_, _, keyID, status, message := p.app.authorizeProvider(policy.connection.Provider, policy.connection.ID, bearer(r), payload.Model, true, &policy.grant, nil)

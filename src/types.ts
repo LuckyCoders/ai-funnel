@@ -89,6 +89,7 @@ export interface PublicKey {
   archivedAt?: string | null;
   expiresAt: string | null;
   dailyLimit: number | null;
+  maxRequestBodyMiB?: number | null;
   grants: Grant[];
   imported: boolean;
   createdAt: string;

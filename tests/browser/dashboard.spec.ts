@@ -342,6 +342,7 @@ test("key access can be edited, archived, and restored with the same credential"
   await dialog.getByRole("checkbox", { name: "Claude", exact: true }).check();
   await dialog.getByLabel("Key name", { exact: true }).fill("Coding tools");
   await dialog.getByLabel("Requests per day").fill("");
+  await dialog.getByLabel("Request size limit (MiB)").fill("128");
   await page.screenshot({
     path: "/tmp/ai-funnel-key-editor-desktop.png",
     fullPage: true,
@@ -370,6 +371,7 @@ test("key access can be edited, archived, and restored with the same credential"
   );
   expect(updated.name).toBe("Coding tools");
   expect(updated.dailyLimit).toBeNull();
+  expect(updated.maxRequestBodyMiB).toBe(128);
   expect(updated.prefix).toBe(created.key.prefix);
   expect(updated.grants).toEqual([
     {

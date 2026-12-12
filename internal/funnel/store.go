@@ -27,23 +27,24 @@ type Grant struct {
 	Routing *Routing `json:"routing,omitempty"`
 }
 type Key struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	Hash          string     `json:"hash,omitempty"`
-	Prefix        string     `json:"prefix"`
-	Enabled       bool       `json:"enabled"`
-	ArchivedAt    *time.Time `json:"archivedAt,omitempty"`
-	ExpiresAt     *time.Time `json:"expiresAt"`
-	DailyLimit    *int       `json:"dailyLimit"`
-	Grants        []Grant    `json:"grants"`
-	Imported      bool       `json:"imported"`
-	CreatedAt     time.Time  `json:"createdAt"`
-	LastUsedAt    *time.Time `json:"lastUsedAt"`
-	RequestsToday int        `json:"requestsToday"`
-	HubHash       string     `json:"hubHash,omitempty"`
-	HubResets     bool       `json:"hubResets,omitempty"`
-	HubEmails     bool       `json:"hubEmails,omitempty"`
-	HasHubKey     bool       `json:"hasHubKey,omitempty"`
+	ID                string     `json:"id"`
+	Name              string     `json:"name"`
+	Hash              string     `json:"hash,omitempty"`
+	Prefix            string     `json:"prefix"`
+	Enabled           bool       `json:"enabled"`
+	ArchivedAt        *time.Time `json:"archivedAt,omitempty"`
+	ExpiresAt         *time.Time `json:"expiresAt"`
+	DailyLimit        *int       `json:"dailyLimit"`
+	MaxRequestBodyMiB *int       `json:"maxRequestBodyMiB,omitempty"`
+	Grants            []Grant    `json:"grants"`
+	Imported          bool       `json:"imported"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	LastUsedAt        *time.Time `json:"lastUsedAt"`
+	RequestsToday     int        `json:"requestsToday"`
+	HubHash           string     `json:"hubHash,omitempty"`
+	HubResets         bool       `json:"hubResets,omitempty"`
+	HubEmails         bool       `json:"hubEmails,omitempty"`
+	HasHubKey         bool       `json:"hasHubKey,omitempty"`
 }
 type Connection struct {
 	ID        string    `json:"id"`
