@@ -65,6 +65,7 @@ export interface PublicConnection {
   wireApi?: "responses" | "chat_completions";
   supportsStreaming?: boolean;
   supportsNonStreaming?: boolean;
+  supportsWebSockets?: boolean;
   providerId?: string;
   openCodeProviderId?: string;
   openCodePackage?: string;
