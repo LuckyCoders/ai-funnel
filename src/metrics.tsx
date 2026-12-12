@@ -52,14 +52,16 @@ export const money = (n: number, precision?: number) =>
       }).format(n);
 export function costLabel(c?: Cost) {
   if (!c?.priced) return "Unpriced";
-  if (c.max - c.min <= 0.00001) return money(c.min);
+  const prefix = c.estimated ? "≈" : "";
+  if (!c.estimated && c.max - c.min <= 0.00001)
+    return `${prefix}${money(c.min)}`;
   let low = money(c.min),
     high = money(c.max);
   if (low === high) {
     low = money(c.min, 4);
     high = money(c.max, 4);
   }
-  return `${low} to ${high}`;
+  return `${prefix}${low} to ${high}`;
 }
 export function usageCostLabel(totals?: UsageTotals) {
   if (!totals) return money(0);
@@ -147,6 +149,7 @@ function usageRows(
       min: number;
       max: number;
       unpriced: number;
+      estimated: number;
       requests: number;
     }
   >();
@@ -166,6 +169,7 @@ function usageRows(
       min: 0,
       max: 0,
       unpriced: 0,
+      estimated: 0,
       requests: 0,
     });
     if (isHourly) date.setUTCHours(date.getUTCHours() + 1);
@@ -185,6 +189,7 @@ function usageRows(
     row.min += value.cost.min;
     row.max += value.cost.max;
     row.unpriced += value.unpriced;
+    row.estimated += value.estimatedRequests ?? 0;
     row.requests += value.requests;
   }
   return { rows: [...rows.values()], isHourly, monthly };
@@ -270,18 +275,21 @@ export function UsageMetrics({
   let min = 0,
     max = 0,
     unpriced = 0,
+    estimated = 0,
     requests = 0;
   for (const r of rows) {
     for (const k of [...buckets, "total"] as const) total[k] += r.tokens[k];
     min += r.min;
     max += r.max;
     unpriced += r.unpriced;
+    estimated += r.estimated;
     requests += r.requests;
   }
   const cost: Cost = {
     min,
     max,
     priced: true,
+    estimated: estimated > 0,
     input: 0,
     cacheRead: 0,
     cacheWrite: 0,
@@ -405,7 +413,7 @@ export function UsageMetrics({
             <CardDescription>
               {kind === "tokens"
                 ? `${compact(total.cacheRead)} cache read · ${total.total ? Math.round((total.cacheRead / total.total) * 100) : 0}% of tokens`
-                : `USD${unpriced ? ` · ${unpriced} unpriced ${unpriced === 1 ? "request" : "requests"}` : ""}`}
+                : `USD${estimated ? ` · ${estimated} rough ${estimated === 1 ? "estimate" : "estimates"}` : ""}${unpriced ? ` · ${unpriced} unpriced ${unpriced === 1 ? "request" : "requests"}` : ""}`}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex min-w-0 flex-col gap-3">
@@ -452,7 +460,11 @@ export function UsageMetrics({
                         </div>
                       ))}
                     {max > min && (
-                      <p>Cache writes: short-to-long retention range</p>
+                      <p>
+                        {estimated
+                          ? "Includes rough ranges for requests without reported token usage. Actual cost may fall outside these ranges."
+                          : "Cache writes: short-to-long retention range"}
+                      </p>
                     )}
                     <p className="text-muted-foreground">
                       Public API price estimates

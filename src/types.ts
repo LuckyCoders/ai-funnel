@@ -136,6 +136,7 @@ export interface Cost {
   output: number;
   reasoning: number;
   priced: boolean;
+  estimated?: boolean;
   model?: string;
   tier?: string;
   version?: string;
@@ -146,6 +147,7 @@ export interface UsageTotals {
   cost: Cost;
   requests: number;
   unpriced: number;
+  estimatedRequests?: number;
 }
 export type AccountUsage = Record<string, Record<string, UsageTotals>>;
 export interface DailyUsage extends UsageTotals {

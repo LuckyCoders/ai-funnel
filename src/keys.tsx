@@ -645,9 +645,13 @@ export function KeyUsageSummary({
                       ...sum.cost,
                       min: sum.cost.min + totals.cost.min,
                       max: sum.cost.max + totals.cost.max,
+                      estimated: sum.cost.estimated || totals.cost.estimated,
                     },
                     requests: sum.requests + totals.requests,
                     unpriced: sum.unpriced + totals.unpriced,
+                    estimatedRequests:
+                      (sum.estimatedRequests ?? 0) +
+                      (totals.estimatedRequests ?? 0),
                   },
           undefined,
         );

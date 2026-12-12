@@ -39,6 +39,7 @@ type Cost struct {
 	Output     float64 `json:"output"`
 	Reasoning  float64 `json:"reasoning"`
 	Priced     bool    `json:"priced"`
+	Estimated  bool    `json:"estimated,omitempty"`
 	Model      string  `json:"model,omitempty"`
 	Tier       string  `json:"tier,omitempty"`
 	Note       string  `json:"note,omitempty"`
@@ -105,10 +106,11 @@ func (d *diskState) pruneHourly() {
 }
 
 type UsageTotals struct {
-	Tokens   Tokens `json:"tokens"`
-	Cost     Cost   `json:"cost"`
-	Requests int    `json:"requests"`
-	Unpriced int    `json:"unpriced"`
+	Tokens            Tokens `json:"tokens"`
+	Cost              Cost   `json:"cost"`
+	Requests          int    `json:"requests"`
+	Unpriced          int    `json:"unpriced"`
+	EstimatedRequests int    `json:"estimatedRequests,omitempty"`
 }
 
 func (v *UsageTotals) add(tokens Tokens, cost Cost) {
@@ -128,6 +130,10 @@ func (v *UsageTotals) addCost(cost Cost) {
 	v.Cost.CacheWrite += cost.CacheWrite
 	v.Cost.Output += cost.Output
 	v.Cost.Reasoning += cost.Reasoning
+	if cost.Estimated {
+		v.Cost.Estimated = true
+		v.EstimatedRequests++
+	}
 }
 
 // reprice estimates retained requests that had no price when they completed,
@@ -137,33 +143,21 @@ func (v *UsageTotals) addCost(cost Cost) {
 func (d *diskState) reprice() bool {
 	changed := false
 	for i, r := range d.Requests {
-		if r.Tokens == nil || r.Cost == nil || r.Cost.Priced {
+		if r.Tokens == nil || r.Cost == nil || r.Cost.Priced || missingCustomUsage(r) {
 			continue
 		}
 		cost := estimateCost(r.Provider, r.Cost.Model, r.Cost.Tier, *r.Tokens, r.At)
 		if !cost.Priced {
 			continue
 		}
-		d.Requests[i].Cost = &cost
+		d.replaceUnpricedCost(i, cost)
 		changed = true
-		// Hours older than two days are already gone.
-		for _, s := range d.usageSeries() {
-			k, _ := s.bucket(r.At, r.Provider, r.KeyID)
-			if v, ok := s.m[k]; ok {
-				v.addCost(cost)
-				v.Unpriced--
-				s.m[k] = v
-			}
-		}
-		if v, ok := d.KeyUsage[r.KeyID]; ok {
-			v.addCost(cost)
-			v.Unpriced--
-			d.KeyUsage[r.KeyID] = v
-		}
-		if v, ok := d.AccountUsage[r.ConnectionID][r.AccountID]; ok {
-			v.addCost(cost)
-			v.Unpriced--
-			d.AccountUsage[r.ConnectionID][r.AccountID] = v
+	}
+	// Resolve measured usage first so it can supply reference samples.
+	for i, r := range d.Requests {
+		if cost := d.estimateMissingUsage(r); cost != nil {
+			d.replaceUnpricedCost(i, *cost)
+			changed = true
 		}
 	}
 	return changed
@@ -298,6 +292,9 @@ func (a *App) logRequest(entry RequestLog) {
 			if old.ParentID == entry.ID {
 				return nil
 			}
+		}
+		if cost := d.estimateMissingUsage(entry); cost != nil {
+			entry.Cost = cost
 		}
 		d.Requests = append(d.Requests, entry)
 		if len(d.Requests) > 10000 {

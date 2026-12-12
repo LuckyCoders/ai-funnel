@@ -33,3 +33,9 @@ The service keeps the latest 10,000 request records.
 ## Privacy mode
 
 Account emails throughout the dashboard and upstream base URLs on the Connections cards are blurred by default. A custom provider left unnamed is named after its host, which stays visible; give it another name to keep the host out of view. The eye button in the header toggles this, and the choice is stored in the browser.
+
+## Requests without a usage report
+
+If a custom upstream closes a response without token usage, Funnel shows a rough cost range when it has at least three measured requests for the same client key, connection, upstream key and model. It prefers the same transport and uses up to 20 nearest requests within 72 hours. The range starts at zero and ends at their 90th-percentile recorded cost. Actual cost can fall outside this reference range.
+
+These ranges are marked with `≈` and counted as rough estimates. They do not add invented token counts or change request outcomes. Retained requests are backfilled on restart; estimates already saved stay unchanged. With insufficient reference data, a request remains unpriced.

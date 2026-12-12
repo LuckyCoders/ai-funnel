@@ -81,7 +81,7 @@ const speed = (r: RequestLog) =>
 const costSummary = (r: RequestLog) =>
   !r.cost?.priced
     ? "Unpriced"
-    : r.cost.max - r.cost.min <= 0.00001
+    : !r.cost.estimated && r.cost.max - r.cost.min <= 0.00001
       ? money(r.cost.min)
       : `≈${money((r.cost.min + r.cost.max) / 2)}`;
 const dayLabel = (at: string) => {
