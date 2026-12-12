@@ -536,9 +536,8 @@ function CustomConnectionForm({
                     </FieldLabel>
                   </div>
                   <FieldDescription>
-                    Enable when the upstream supports Responses over WebSocket.
-                    Requires streaming. Existing connections stay on HTTP/SSE
-                    until enabled.
+                    Turn on if the service accepts Responses over WebSocket.
+                    Needs streaming.
                   </FieldDescription>
                 </Field>
                 <Field>

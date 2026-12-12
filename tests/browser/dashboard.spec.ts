@@ -1695,6 +1695,7 @@ test("a custom provider can be added, edited and removed", async ({ page }) => {
   await dialog.getByText("Advanced settings").click();
   await dialog.getByLabel("Models").fill("model-a\nmodel-b");
   await dialog.getByLabel("Context window").fill("200000");
+  await dialog.getByRole("checkbox", { name: "WebSockets" }).check();
   await dialog.getByRole("button", { name: "Add provider" }).click();
   const card = custom.getByRole("region", { name: "127.0.0.1 connection" });
   await expect(card).toContainText("2 models");
@@ -1713,6 +1714,7 @@ test("a custom provider can be added, edited and removed", async ({ page }) => {
   await expect(config).toContainText('model = "model-a"');
   await expect(config).toContainText("model_context_window = 200000");
   await expect(config).toContainText("/providers/custom/custom-");
+  await expect(config).toContainText("supports_websockets = true");
   await dialog.getByRole("button", { name: "OpenCode" }).click();
   await expect(config).toContainText('"apiKey": "{env:AI_FUNNEL_KEY}"');
   await page.keyboard.press("Escape");

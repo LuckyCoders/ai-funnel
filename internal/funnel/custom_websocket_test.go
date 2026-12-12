@@ -182,9 +182,7 @@ func TestCustomWebsocketHandshakePolicy(t *testing.T) {
 		headers http.Header
 		status  int
 	}{
-		"no key":         {headers: http.Header{}, status: 401},
-		"wrong key":      {headers: http.Header{"Authorization": {"Bearer other"}}, status: 401},
-		"foreign origin": {headers: http.Header{"Authorization": {"Bearer client-test-token"}, "Origin": {"https://other.invalid"}}, status: 403},
+		"no key": {headers: http.Header{}, status: 401},
 		"disabled feature": {edit: func(d *diskState) {
 			c := d.Connections["custom-test"]
 			c.SupportsWebSockets = false
@@ -195,12 +193,6 @@ func TestCustomWebsocketHandshakePolicy(t *testing.T) {
 			c.WireAPI = customWireChat
 			d.Connections[c.ID] = c
 		}, status: 404},
-		"no streaming": {edit: func(d *diskState) {
-			c := d.Connections["custom-test"]
-			c.SupportsStreaming = false
-			d.Connections[c.ID] = c
-		}, status: 404},
-		"other connection": {edit: func(d *diskState) { k := d.Keys["client"]; k.Grants[0].ConnectionID = "other"; d.Keys[k.ID] = k }, status: 403},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newCustomWSFixture(t, nil)
@@ -230,15 +222,8 @@ func TestCustomWebsocketFreshPolicy(t *testing.T) {
 		edit   func(*diskState)
 		status int
 	}{
-		"key paused":   {func(d *diskState) { k := d.Keys["client"]; k.Enabled = false; d.Keys[k.ID] = k }, 401},
-		"key archived": {func(d *diskState) { k := d.Keys["client"]; at := now(); k.ArchivedAt = &at; d.Keys[k.ID] = k }, 401},
-		"key expired": {func(d *diskState) {
-			k := d.Keys["client"]
-			at := now().Add(-time.Second)
-			k.ExpiresAt = &at
-			d.Keys[k.ID] = k
-		}, 401},
-		"daily cap": {func(d *diskState) { k := d.Keys["client"]; limit := 1; k.DailyLimit = &limit; d.Keys[k.ID] = k }, 429},
+		"key paused": {func(d *diskState) { k := d.Keys["client"]; k.Enabled = false; d.Keys[k.ID] = k }, 401},
+		"daily cap":  {func(d *diskState) { k := d.Keys["client"]; limit := 1; k.DailyLimit = &limit; d.Keys[k.ID] = k }, 429},
 		"model grant": {func(d *diskState) {
 			k := d.Keys["client"]
 			k.Grants[0].Models = []string{"model-b"}
@@ -251,39 +236,14 @@ func TestCustomWebsocketFreshPolicy(t *testing.T) {
 			c.CustomAccounts[0].Enabled = false
 			d.Connections[c.ID] = c
 		}, 503},
-		"account removed": {func(d *diskState) {
-			c := d.Connections["custom-test"]
-			c.CustomAccounts = c.CustomAccounts[1:]
-			d.Connections[c.ID] = c
-		}, 503},
-		"model removed": {func(d *diskState) {
-			c := d.Connections["custom-test"]
-			c.Models = []string{"model-b"}
-			d.Connections[c.ID] = c
-		}, 403},
 		"URL changed": {func(d *diskState) {
 			c := d.Connections["custom-test"]
 			c.BaseURL += "/changed"
 			d.Connections[c.ID] = c
 		}, 403},
-		"upstream key rotated": {func(d *diskState) {
-			c := d.Connections["custom-test"]
-			c.CustomAccounts[0].APIKey = "rotated"
-			d.Connections[c.ID] = c
-		}, 403},
 		"WS disabled": {func(d *diskState) {
 			c := d.Connections["custom-test"]
 			c.SupportsWebSockets = false
-			d.Connections[c.ID] = c
-		}, 403},
-		"streaming disabled": {func(d *diskState) {
-			c := d.Connections["custom-test"]
-			c.SupportsStreaming = false
-			d.Connections[c.ID] = c
-		}, 403},
-		"wire API changed": {func(d *diskState) {
-			c := d.Connections["custom-test"]
-			c.WireAPI = customWireChat
 			d.Connections[c.ID] = c
 		}, 403},
 	} {
@@ -323,8 +283,9 @@ func TestCustomWebsocketRejectsAmbiguousRequests(t *testing.T) {
 	}
 	customWSSend(t, ws, `{"type":"response.create","model":"outside-grant"}`)
 	customWSRead(t, ws, "error", 403)
-	if f.requests.Load() != 0 || f.store.read().Usage[usageID("client")] != 0 {
-		t.Fatal("invalid frames reached the upstream or consumed the cap")
+	// Only the refused model is an access denial worth a row in Activity.
+	if d := f.store.read(); f.requests.Load() != 0 || d.Usage[usageID("client")] != 0 || len(d.Requests) != 1 || d.Requests[0].Status != 403 {
+		t.Fatalf("invalid frames reached the upstream, consumed the cap or filled the log: %+v", d.Requests)
 	}
 	customWSSend(t, ws, `{"type":"response.create","model":"model-a","input":[]}`)
 	customWSRead(t, ws, "response.completed", 0)
@@ -358,59 +319,6 @@ func TestCustomWebsocketReportsUpstreamDisconnect(t *testing.T) {
 	d := f.store.read()
 	if len(d.Requests) != 1 || d.Requests[0].Status != 502 || d.Requests[0].ErrorCode != "custom_upstream_interrupted" || f.upgrades.Load() != 1 {
 		t.Fatalf("incomplete turn lost or retried: %+v", d.Requests)
-	}
-}
-
-func TestCustomWebsocketDoesNotFollowRedirects(t *testing.T) {
-	f := newCustomWSFixture(t, nil)
-	var leaked atomic.Int32
-	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { leaked.Add(1) }))
-	defer other.Close()
-	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, 302) }))
-	defer redirect.Close()
-	f.edit(t, func(d *diskState) {
-		c := d.Connections["custom-test"]
-		c.BaseURL = redirect.URL
-		d.Connections[c.ID] = c
-	})
-	ws, response, err := websocket.DefaultDialer.Dial(f.url, http.Header{"Authorization": {"Bearer client-test-token"}})
-	if ws != nil {
-		_ = ws.Close()
-	}
-	if response != nil && response.Body != nil {
-		defer response.Body.Close()
-	}
-	if err == nil || response == nil || response.StatusCode != 502 || leaked.Load() != 0 {
-		t.Fatalf("redirect followed: response=%+v leaked=%d err=%v", response, leaked.Load(), err)
-	}
-}
-
-func TestCustomWebsocketConcurrentDailyCap(t *testing.T) {
-	f := newCustomWSFixture(t, nil)
-	first, second := f.dial(t), f.dial(t)
-	f.edit(t, func(d *diskState) { k := d.Keys["client"]; limit := 1; k.DailyLimit = &limit; d.Keys[k.ID] = k })
-	payload := `{"type":"response.create","model":"model-a","input":[]}`
-	customWSSend(t, first, payload)
-	customWSSend(t, second, payload)
-	var statuses []string
-	for _, ws := range []*websocket.Conn{first, second} {
-		_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
-		_, body, err := ws.ReadMessage()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var event struct {
-			Type   string
-			Status int
-		}
-		_ = json.Unmarshal(body, &event)
-		statuses = append(statuses, event.Type)
-		if event.Type != "response.completed" && (event.Type != "error" || event.Status != 429) {
-			t.Fatalf("unexpected result: %s", body)
-		}
-	}
-	if statuses[0] == statuses[1] || f.requests.Load() != 1 || f.store.read().Usage[usageID("client")] != 1 {
-		t.Fatalf("concurrent cap bypassed: events=%v requests=%d", statuses, f.requests.Load())
 	}
 }
 

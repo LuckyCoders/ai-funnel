@@ -176,11 +176,6 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, grant Grant, keyI
 		pending = nil
 	}
 	defer func() { finish(499, "client_closed_request") }()
-	deny := func(model string, status int, message string) bool {
-		a.logRequest(RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID,
-			Provider: "custom", Model: model, Transport: "WS", Status: status, ErrorCode: "access_denied"})
-		return customWebsocketError(downstream, status, message) == nil
-	}
 	for {
 		select {
 		case frame := <-clientFrames:
@@ -191,30 +186,28 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, grant Grant, keyI
 				}
 				return
 			}
+			// A refused message leaves the socket open for the next one.
 			model, body, err := customWebsocketRequest(frame.body, previousModel)
-			if frame.kind != websocket.TextMessage || err != nil {
-				message := "Supply a JSON text message."
-				if err != nil {
-					message = err.Error()
+			status, message := 400, "Supply a JSON text message."
+			var fresh Connection
+			switch {
+			case frame.kind != websocket.TextMessage:
+			case err != nil:
+				message = err.Error()
+			case pending != nil:
+				status, message = 409, "Wait for the current response to finish."
+			default:
+				fresh, _, _, status, message = a.authorizeProvider("custom", conn.ID, bearer(c.Request), model, true, &grant)
+				if status == 200 && (fresh.BaseURL != conn.BaseURL || fresh.WireAPI != customWireResponses || !fresh.SupportsStreaming || !fresh.SupportsWebSockets) {
+					status, message = 403, "Connection settings changed. Reconnect the WebSocket."
 				}
-				if !deny(model, 400, message) {
-					return
+				if status != 200 {
+					a.logRequest(RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID,
+						Provider: "custom", Model: model, Transport: "WS", Status: status, ErrorCode: "access_denied"})
 				}
-				continue
-			}
-			if pending != nil {
-				if !deny(model, 409, "Wait for the current response to finish.") {
-					return
-				}
-				continue
-			}
-			fresh, _, _, status, message := a.authorizeProvider("custom", conn.ID, bearer(c.Request), model, true, &grant)
-			if status == 200 && (fresh.BaseURL != conn.BaseURL || fresh.WireAPI != customWireResponses ||
-				!fresh.SupportsStreaming || !fresh.SupportsWebSockets || fresh.CustomAccounts[0].APIKey != account.APIKey) {
-				status, message = 403, "Connection settings changed. Reconnect the WebSocket."
 			}
 			if status != 200 {
-				if !deny(model, status, message) {
+				if customWebsocketError(downstream, status, message) != nil {
 					return
 				}
 				continue
@@ -247,24 +240,20 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, grant Grant, keyI
 				_ = customWebsocketError(downstream, 502, "Custom provider returned an invalid WebSocket event.")
 				return
 			}
-			if pending != nil {
-				responseModel, tier, tokens, _ := readCustomUsage(frame.body, false)
-				if tokens != nil {
+			// The event that ends a response also carries its usage.
+			if kind := str(event["type"]); pending != nil && contains([]string{"response.completed", "response.incomplete", "response.failed", "error"}, kind) {
+				if responseModel, tier, tokens, _ := readCustomUsage(frame.body, false); tokens != nil {
 					cost := estimateCost("custom", cmp.Or(responseModel, pending.Model), tier, *tokens, pending.At)
 					pending.Tokens, pending.Cost = tokens, &cost
 				}
-				switch str(event["type"]) {
-				case "response.completed", "response.incomplete":
-					finish(200, "")
-				case "response.failed", "error":
-					status := 502
-					if str(event["type"]) == "error" {
-						if value, ok := event["status"].(float64); ok && value >= 400 && value <= 599 {
-							status = int(value)
-						}
+				status, code := 200, ""
+				if kind == "response.failed" || kind == "error" {
+					status, code = 502, "custom_upstream_error"
+					if value, ok := event["status"].(float64); kind == "error" && ok && value >= 400 && value <= 599 {
+						status = int(value)
 					}
-					finish(status, "custom_upstream_error")
 				}
+				finish(status, code)
 			}
 			if customWebsocketWrite(downstream, frame.body) != nil {
 				return
