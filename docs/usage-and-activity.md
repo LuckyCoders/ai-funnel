@@ -8,7 +8,7 @@ The backend uses the SDK's non-overlapping token accounting. Daily totals are st
 
 Statistics use completed requests with reported, classified token usage by default. **Settings → Usage statistics → Include incomplete and estimated usage** adds interrupted requests and estimates for missing usage. The switch is off by default and saved in the current browser. It applies to charts, key comparisons, custom upstream-key totals and cost visibility in Activity. A cost that includes incomplete or inferred usage is marked `≈`; enabling the switch does not mark fully reported amounts as approximate.
 
-The two sets of totals are saved independently, so switching views does not rebuild or double-count requests. Upgrades retain measured historical totals and remove incomplete requests identifiable in the retained log. Outcomes of older, already evicted requests cannot be reconstructed. Future confirmed totals survive log eviction and restarts.
+The two sets of totals are saved independently, so switching views does not rebuild or double-count requests. On upgrade, only completed requests still in the retained log can establish the confirmed history. Older aggregate history remains in the combined view because its completion outcomes cannot be verified. After migration, confirmed totals survive log eviction and restarts.
 
 ## Cost estimates
 

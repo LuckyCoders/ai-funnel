@@ -102,6 +102,21 @@ test("request details distinguish reported usage from interrupted or missing rep
   assert.equal(requestCostForDisplay(measured), measured.cost);
   assert.equal(requestCostForDisplay(measured, true), measured.cost);
   assert.equal(confirmedRequest({ ...measured, status: 499 }), false);
+  assert.equal(confirmedRequest({ ...measured, status: 0 }), false);
+  assert.equal(
+    confirmedRequest({
+      ...measured,
+      cost: { ...cost(0), note: "The upstream reported no token usage" },
+    }),
+    false,
+  );
+  assert.equal(
+    confirmedRequest({
+      ...measured,
+      tokens: { ...tokens(100), input: 0, unclassified: 100 },
+    }),
+    false,
+  );
   const interrupted = { ...measured, status: 499 };
   assert.equal(requestCostForDisplay(interrupted), undefined);
   assert.equal(requestCostForDisplay(interrupted, true)?.estimated, true);

@@ -7,6 +7,7 @@ export function confirmedRequest(r: RequestLog) {
     !r.cost.estimated &&
     r.cost.note !== "The upstream reported no token usage" &&
     r.tokens.unclassified === 0 &&
+    r.status >= 200 &&
     r.status < 400 &&
     !r.errorCode
   );

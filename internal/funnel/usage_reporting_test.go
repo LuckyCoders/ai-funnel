@@ -7,6 +7,34 @@ import (
 	"time"
 )
 
+func TestConfirmedUsageRequiresFinalReportedUsage(t *testing.T) {
+	base := RequestLog{Status: 200, Tokens: &Tokens{Input: 100, Total: 100}, Cost: &Cost{Priced: true}}
+	for _, tc := range []struct {
+		name string
+		edit func(*RequestLog)
+		want bool
+	}{
+		{"reported", func(*RequestLog) {}, true},
+		{"no price", func(r *RequestLog) { r.Cost = &Cost{} }, true},
+		{"unknown outcome", func(r *RequestLog) { r.Status = 0 }, false},
+		{"interrupted", func(r *RequestLog) { r.Status = 499 }, false},
+		{"error after headers", func(r *RequestLog) { r.ErrorCode = "custom_upstream_incomplete" }, false},
+		{"no tokens", func(r *RequestLog) { r.Tokens = nil }, false},
+		{"no cost", func(r *RequestLog) { r.Cost = nil }, false},
+		{"missing report", func(r *RequestLog) { r.Cost = &Cost{Note: missingUsageNote} }, false},
+		{"inferred", func(r *RequestLog) { r.Cost = &Cost{Priced: true, Estimated: true} }, false},
+		{"unclassified", func(r *RequestLog) { r.Tokens = &Tokens{Unclassified: 100, Total: 100} }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := base
+			tc.edit(&r)
+			if got := confirmedUsage(r); got != tc.want {
+				t.Fatalf("confirmedUsage = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func reportingFixture(t *testing.T) (*App, RequestLog) {
 	t.Helper()
 	store, err := NewStore(t.TempDir(), "confirmed-usage-test-admin")
@@ -65,7 +93,7 @@ func TestConfirmedUsageSurvivesRestartAndLogEviction(t *testing.T) {
 	}
 }
 
-func TestConfirmedUsageLegacyMigrationPreservesMeasuredHistory(t *testing.T) {
+func TestConfirmedUsageLegacyMigrationKeepsUnverifiableHistoryInCombinedTotals(t *testing.T) {
 	app, base := reportingFixture(t)
 	err := app.store.change(func(d *diskState) error {
 		historical := base
@@ -107,8 +135,8 @@ func TestConfirmedUsageLegacyMigrationPreservesMeasuredHistory(t *testing.T) {
 		app.store = store
 		all := store.read().KeyUsage[base.KeyID]
 		confirmed := all.Confirmed
-		if all.Requests != 7 || all.EstimatedRequests != 2 || confirmed == nil || confirmed.Requests != 4 || confirmed.Tokens.Total != 3400 || math.Abs(confirmed.Cost.Min-10.036) > 1e-10 || confirmed.Cost.Min != confirmed.Cost.Max {
-			t.Fatalf("legacy split lost measured history or retained guesses: %+v, %+v", all, confirmed)
+		if all.Requests != 7 || all.EstimatedRequests != 2 || all.Tokens.Total != 3900 || math.Abs(all.Cost.Min-10.040) > 1e-10 || confirmed == nil || confirmed.Requests != 3 || confirmed.Tokens.Total != 3300 || math.Abs(confirmed.Cost.Min-.036) > 1e-10 || confirmed.Cost.Min != confirmed.Cost.Max {
+			t.Fatalf("legacy split lost combined history or confirmed unverifiable requests: %+v, %+v", all, confirmed)
 		}
 	}
 }
