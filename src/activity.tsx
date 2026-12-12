@@ -77,8 +77,11 @@ interface Option {
 }
 const duration = (ms?: number) =>
   !ms ? "-" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+// A request that produced no output, such as model discovery, has no speed.
 const speed = (r: RequestLog) =>
-  r.tokens && r.durationMs > (r.ttftMs ?? 0)
+  r.tokens &&
+  r.tokens.output + r.tokens.reasoning > 0 &&
+  r.durationMs > (r.ttftMs ?? 0)
     ? (
         (r.tokens.output + r.tokens.reasoning) /
         ((r.durationMs - (r.ttftMs ?? 0)) / 1000)

@@ -977,6 +977,10 @@ func TestEmbeddedService(t *testing.T) {
 		if !strings.Contains(string(b), `"display_name":"Claude Haiku 5.5"`) {
 			t.Fatalf("Claude models lost display names: %s", b)
 		}
+		// Model discovery counts as a request that was free.
+		if logged := store.read().Requests; logged[len(logged)-1].Cost == nil || !logged[len(logged)-1].Cost.Priced || logged[len(logged)-1].Cost.Max != 0 || logged[len(logged)-1].Tokens.Total != 0 {
+			t.Fatalf("model discovery was not logged as free: %+v", logged[len(logged)-1])
+		}
 		for _, invalid := range []string{
 			`{"grants":[{"connectionId":"codex","accountIds":["account-c"],"models":null}]}`,
 			`{"grants":[{"connectionId":"codex","accountIds":null,"models":[]}]}`,

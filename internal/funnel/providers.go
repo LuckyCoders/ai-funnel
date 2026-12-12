@@ -421,7 +421,11 @@ func (a *App) provider(c *gin.Context) {
 	requestID := token()[:24]
 	c.Set("userApiKey", a.usageIdentity(keyID, conn.ID, "HTTP", requestID))
 	defer func() {
-		a.logRequest(RequestLog{ID: requestID, At: now(), ConnectionID: conn.ID, KeyID: keyID, Model: model, Provider: provider, Transport: "HTTP", Status: c.Writer.Status(), DurationMs: time.Since(started).Milliseconds()})
+		entry := RequestLog{ID: requestID, At: now(), ConnectionID: conn.ID, KeyID: keyID, Model: model, Provider: provider, Transport: "HTTP", Status: c.Writer.Status(), DurationMs: time.Since(started).Milliseconds()}
+		if c.Request.Method == "GET" && entry.Status == 200 {
+			entry.Tokens, entry.Cost = modelDiscoveryUsage()
+		}
+		a.logRequest(entry)
 	}()
 
 	// Fresh policy travels through the Gin request to the SDK selector, including retries.
