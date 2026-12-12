@@ -138,3 +138,20 @@ func TestProviderBodyAcceptsConfiguredLimitAbove95MiB(t *testing.T) {
 		t.Fatalf("configured large request was rejected: %d, %v", status, err)
 	}
 }
+
+func TestZstdAdvertisedContentSizeUses413(t *testing.T) {
+	const limit = 8 << 20
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := encoder.EncodeAll(bytes.Repeat([]byte{'x'}, limit+1), nil)
+	encoder.Close()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/", bytes.NewReader(wire))
+	c.Request.Header.Set("Content-Encoding", "zstd")
+	_, status, err := readProviderBody(c, limit)
+	if status != 413 || err == nil {
+		t.Fatalf("oversized zstd frame was not classified as a size error: %d, %v", status, err)
+	}
+}

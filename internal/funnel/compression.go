@@ -41,6 +41,9 @@ func readProviderBody(c *gin.Context, limit int64) ([]byte, int, error) {
 	case "zstd":
 		decoder, err := zstd.NewReader(reader, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(max(limit, 8<<20))))
 		if err != nil {
+			if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
+				return nil, 413, err
+			}
 			return nil, 400, err
 		}
 		defer decoder.Close()
@@ -53,6 +56,9 @@ func readProviderBody(c *gin.Context, limit int64) ([]byte, int, error) {
 		return nil, 413, fmt.Errorf("decoded body too large")
 	}
 	if err != nil {
+		if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
+			return nil, 413, err
+		}
 		return nil, 400, err
 	}
 	c.Request.Header.Del("Content-Encoding")
