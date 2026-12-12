@@ -386,15 +386,18 @@ func TestCustomWebsocketTerminalEventsRetainUsage(t *testing.T) {
 	}
 }
 
+// A compressed message is small on the wire, so its decoded size is checked
+// against the key's request size limit as well.
 func TestCustomWebsocketBoundsDecompressedRequests(t *testing.T) {
 	f := newCustomWSFixture(t, nil)
+	f.edit(t, func(d *diskState) { k := d.Keys["client"]; limit := 1; k.MaxRequestBodyMiB = &limit; d.Keys[k.ID] = k })
 	ws := f.dial(t)
 	ws.EnableWriteCompression(true)
-	payload := `{"type":"response.create","model":"model-a","input":"` + strings.Repeat("x", customWebsocketLimit) + `"}`
+	payload := `{"type":"response.create","model":"model-a","input":"` + strings.Repeat("x", 1<<20) + `"}`
 	customWSSend(t, ws, payload)
 	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
 	_, _, err := ws.ReadMessage()
-	if !websocket.IsCloseError(err, websocket.CloseMessageTooBig) || f.requests.Load() != 0 || f.store.read().Usage[usageID("client")] != 0 {
+	if !websocket.IsCloseError(err, websocket.CloseMessageTooBig) || !strings.Contains(err.Error(), "1 MiB") || f.requests.Load() != 0 || f.store.read().Usage[usageID("client")] != 0 {
 		t.Fatalf("oversized compressed request accepted: err=%v requests=%d", err, f.requests.Load())
 	}
 }

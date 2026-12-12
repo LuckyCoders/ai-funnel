@@ -13,6 +13,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// An upstream event has this limit. A client message has its key's request
+// size limit instead.
 const customWebsocketLimit = 16 << 20
 
 type customWebsocketFrame struct {
@@ -22,17 +24,17 @@ type customWebsocketFrame struct {
 }
 
 // Limit both the compressed wire message and the decompressed JSON payload.
-func customWebsocketRead(conn *websocket.Conn, done <-chan struct{}) <-chan customWebsocketFrame {
+func customWebsocketRead(conn *websocket.Conn, limit int64, done <-chan struct{}) <-chan customWebsocketFrame {
 	frames := make(chan customWebsocketFrame, 1)
-	conn.SetReadLimit(customWebsocketLimit)
+	conn.SetReadLimit(limit)
 	go func() {
 		for {
 			kind, reader, err := conn.NextReader()
 			var body []byte
 			if err == nil {
-				body, err = io.ReadAll(io.LimitReader(reader, customWebsocketLimit+1))
-				if len(body) > customWebsocketLimit {
-					err = &websocket.CloseError{Code: websocket.CloseMessageTooBig, Text: "WebSocket message exceeds 16 MiB"}
+				body, err = io.ReadAll(io.LimitReader(reader, limit+1))
+				if int64(len(body)) > limit {
+					err = &websocket.CloseError{Code: websocket.CloseMessageTooBig}
 				}
 			}
 			select {
@@ -157,7 +159,9 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, keyID string) {
 	defer downstream.Close()
 	done := make(chan struct{})
 	defer close(done)
-	clientFrames, upstreamFrames := customWebsocketRead(downstream, done), customWebsocketRead(upstream, done)
+	// The key's limit when the socket opens holds for as long as it is open.
+	limit, _ := a.store.providerBodyLimit(bearer(c.Request))
+	clientFrames, upstreamFrames := customWebsocketRead(downstream, limit, done), customWebsocketRead(upstream, customWebsocketLimit, done)
 	keepalive := time.NewTicker(30 * time.Second)
 	defer keepalive.Stop()
 	var pending *RequestLog
@@ -179,7 +183,7 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, keyID string) {
 			if frame.err != nil {
 				if websocket.IsCloseError(frame.err, websocket.CloseMessageTooBig) {
 					_ = downstream.WriteControl(websocket.CloseMessage,
-						websocket.FormatCloseMessage(websocket.CloseMessageTooBig, "WebSocket message exceeds 16 MiB"), time.Now().Add(time.Second))
+						websocket.FormatCloseMessage(websocket.CloseMessageTooBig, requestBodyLimitMessage(limit)), time.Now().Add(time.Second))
 				}
 				return
 			}
