@@ -84,13 +84,19 @@ const speed = (r: RequestLog) =>
         ((r.durationMs - (r.ttftMs ?? 0)) / 1000)
       ).toFixed(1)
     : "-";
+// An estimate is an upper bound, not a best guess, so it rounds up to the
+// digits shown.
+const atMost = (bound: number) => {
+  if (bound < 0.0001) return money(bound);
+  const unit = bound < 0.01 ? 10000 : 100;
+  return `≤${money(Math.ceil(bound * unit - 1e-9) / unit)}`;
+};
 // One figure for the table; the full range lives in the details dialog.
 const costSummary = (cost?: Cost) =>
   !cost?.priced
     ? "Unpriced"
     : cost.estimate
-      ? // An estimate is an upper bound, not a best guess.
-        `≤${money(cost.max)}`
+      ? atMost(cost.max)
       : cost.max - cost.min <= 0.00001
         ? money(cost.min)
         : `≈${money((cost.min + cost.max) / 2)}`;
