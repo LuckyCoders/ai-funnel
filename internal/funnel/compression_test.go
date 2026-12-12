@@ -88,8 +88,8 @@ func TestProviderBodySizeBoundaries(t *testing.T) {
 			want int
 		}{
 			{"above previous limit", (16 << 20) + 1, 0},
-			{"at limit", maxProviderBodyBytes, 0},
-			{"over limit", maxProviderBodyBytes + 1, http.StatusRequestEntityTooLarge},
+			{"at limit", defaultProviderBodyBytes, 0},
+			{"over limit", defaultProviderBodyBytes + 1, http.StatusRequestEntityTooLarge},
 		} {
 			t.Run(encoding+"/"+tc.name, func(t *testing.T) {
 				var wire io.Reader = io.LimitReader(repeatedBodyByte('x'), tc.size)
@@ -116,7 +116,7 @@ func TestProviderBodySizeBoundaries(t *testing.T) {
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())
 				c.Request = httptest.NewRequest("POST", "/", wire)
 				c.Request.Header.Set("Content-Encoding", encoding)
-				body, status, err := readProviderBody(c, maxProviderBodyBytes)
+				body, status, err := readProviderBody(c, defaultProviderBodyBytes)
 				if status != tc.want || (err != nil) != (tc.want != 0) {
 					t.Fatalf("status %d, want %d: %v", status, tc.want, err)
 				}
@@ -125,5 +125,16 @@ func TestProviderBodySizeBoundaries(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestProviderBodyAcceptsConfiguredLimitAbove95MiB(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	const size = (95 << 20) + 1
+	c.Request = httptest.NewRequest("POST", "/", io.LimitReader(repeatedBodyByte('x'), size))
+	limit := 128
+	body, status, err := readProviderBody(c, (Key{MaxRequestBodyMiB: &limit}).requestBodyLimit())
+	if err != nil || status != 0 || len(body) != size {
+		t.Fatalf("configured large request was rejected: %d, %v", status, err)
 	}
 }

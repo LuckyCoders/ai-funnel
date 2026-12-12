@@ -62,17 +62,17 @@ test("key request size is editable, persisted and reset to the server default", 
   });
   const save = page.getByRole("button", { name: "Save changes", exact: true });
   await expect(limit).toHaveValue("");
-  await expect(limit).toHaveAttribute("placeholder", "Server default (95)");
+  await expect(limit).toHaveAttribute("placeholder", "Server default (50)");
   await expect(save).toBeDisabled();
-  await limit.fill("50");
+  await limit.fill("128");
   await expect(save).toBeEnabled();
   await save.click();
   await expect(save).toBeDisabled();
-  expect(updates).toEqual([50]);
+  expect(updates).toEqual([128]);
   await page.reload();
   await page.getByRole("tab", { name: "Settings", exact: true }).click();
-  await expect(limit).toHaveValue("50");
-  await limit.fill("96");
+  await expect(limit).toHaveValue("128");
+  await limit.fill("1025");
   expect(
     await limit.evaluate(
       (input: HTMLInputElement) => input.validity.rangeOverflow,
@@ -93,7 +93,7 @@ test("key request size is editable, persisted and reset to the server default", 
   await limit.fill("");
   await save.click();
   await expect(save).toBeDisabled();
-  expect(updates).toEqual([50, null]);
+  expect(updates).toEqual([128, null]);
   await page.getByRole("button", { name: "Add key", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(

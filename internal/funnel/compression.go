@@ -13,8 +13,8 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// Keep large inference requests below a 100 MB ingress limit.
-const maxProviderBodyBytes = 95 << 20
+// An administrator may raise a key's limit above the inherited default.
+const maxProviderBodyBytes = 1024 << 20
 
 // Bound both wire bytes and decoded JSON before inspecting model access.
 func readProviderBody(c *gin.Context, limit int64) ([]byte, int, error) {
@@ -39,7 +39,7 @@ func readProviderBody(c *gin.Context, limit int64) ([]byte, int, error) {
 		defer decoder.Close()
 		reader = decoder
 	case "zstd":
-		decoder, err := zstd.NewReader(reader, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(maxProviderBodyBytes))
+		decoder, err := zstd.NewReader(reader, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(max(limit, 8<<20))))
 		if err != nil {
 			return nil, 400, err
 		}

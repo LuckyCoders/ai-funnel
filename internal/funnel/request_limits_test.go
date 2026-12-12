@@ -51,7 +51,7 @@ func TestKeyRequestBodyLimitSettingsPersistAndReset(t *testing.T) {
 		t.Fatal("request size limit was not created", err)
 	}
 	path := "/api/keys/" + created.Key.ID
-	for _, value := range []string{"0", "96", "-1", "1.5", `"2"`, "true"} {
+	for _, value := range []string{"0", "1025", "-1", "1.5", `"2"`, "true"} {
 		call("PATCH", path, `{"maxRequestBodyMiB":`+value+`}`, 400)
 		if store.providerBodyLimit(created.Token) != 2<<20 {
 			t.Fatal("invalid update changed the saved limit")
@@ -69,11 +69,15 @@ func TestKeyRequestBodyLimitSettingsPersistAndReset(t *testing.T) {
 	if store.providerBodyLimit(created.Token) != 2<<20 {
 		t.Fatal("request size limit did not survive restart")
 	}
+	call("PATCH", path, `{"maxRequestBodyMiB":128}`, 200)
+	if store.providerBodyLimit(created.Token) != 128<<20 {
+		t.Fatal("a key could not override the default above 95 MiB")
+	}
 	call("PATCH", path, `{"maxRequestBodyMiB":null}`, 200)
-	if store.providerBodyLimit(created.Token) != maxProviderBodyBytes || store.read().Keys[created.Key.ID].MaxRequestBodyMiB != nil {
+	if store.providerBodyLimit(created.Token) != defaultProviderBodyBytes || store.read().Keys[created.Key.ID].MaxRequestBodyMiB != nil {
 		t.Fatal("null did not restore the inherited server limit")
 	}
-	if store.providerBodyLimit("") != maxProviderBodyBytes || store.providerBodyLimit("unknown-test-key") != maxProviderBodyBytes {
+	if store.providerBodyLimit("") != defaultProviderBodyBytes || store.providerBodyLimit("unknown-test-key") != defaultProviderBodyBytes {
 		t.Fatal("unrecognized credentials changed the server bound")
 	}
 }

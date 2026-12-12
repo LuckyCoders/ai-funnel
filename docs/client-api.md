@@ -32,9 +32,9 @@ Use Claude Code for Claude subscription traffic. Current Claude model IDs work t
 
 ## Compression
 
-Provider requests accept gzip and zstd bodies, with a 95 MiB (99,614,720 byte) limit on both the wire size and the decoded size. A body over either limit returns HTTP 413 before dispatch. The same limit applies when checking a Codex WebSocket turn's model access. Reverse proxies and upstream providers can impose lower limits. HTTP responses negotiate gzip or zstd through `Accept-Encoding`, including SSE with per-event flushing. Codex WebSockets negotiate permessage-deflate.
+Provider requests accept gzip and zstd bodies, with a default limit of 50 MiB (52,428,800 bytes) on both the wire size and the decoded size. A body over either limit returns HTTP 413 before dispatch. The same limit applies when checking a Codex WebSocket turn's model access. Reverse proxies and upstream providers can impose lower limits. HTTP responses negotiate gzip or zstd through `Accept-Encoding`, including SSE with per-event flushing. Codex WebSockets negotiate permessage-deflate.
 
-Each client key can set a smaller **Request size limit (MiB)** from 1 to 95 under **API keys → Settings**. Empty inherits the 95 MiB server default. The limit applies to wire bytes and decoded JSON, is checked again on every WebSocket turn, and rejects oversized requests before upstream dispatch or daily-cap reservation. It does not raise another Funnel's or the upstream provider's limit.
+Each client key can set its own **Request size limit (MiB)** from 1 to 1024 under **API keys → Settings**, below or above the default. Empty inherits the 50 MiB server default. The limit applies to wire bytes and decoded JSON, is checked again on every WebSocket turn, and rejects oversized requests before upstream dispatch or daily-cap reservation. It does not raise another Funnel's or the upstream provider's limit.
 
 Upstream, large Codex HTTP requests are sent with zstd and large Claude Messages requests with gzip. Claude Code only compresses requests sent to Anthropic's own hostname, so with a custom base URL it sends plain JSON to the proxy and the proxy compresses the provider hop.
 

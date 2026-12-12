@@ -560,8 +560,8 @@ export function KeyForm({
               Request size limit (MiB)
             </FieldLabel>
             <FieldDescription id={`${formId}-request-body-description`}>
-              Leave empty to use the server default of 95 MiB. Applies after
-              decompression too. Upstream services may accept less.
+              Set 1 to 1024 MiB, or leave empty for the 50 MiB server default.
+              Applies after decompression too. Upstream limits still apply.
             </FieldDescription>
           </FieldContent>
           <Input
@@ -569,9 +569,9 @@ export function KeyForm({
             name="maxRequestBodyMiB"
             type="number"
             min="1"
-            max="95"
+            max="1024"
             step="1"
-            placeholder="Server default (95)"
+            placeholder="Server default (50)"
             value={requestBodyLimit}
             onChange={(e) => setRequestBodyLimit(e.target.value)}
             aria-describedby={`${formId}-request-body-description`}
