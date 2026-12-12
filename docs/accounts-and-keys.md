@@ -64,7 +64,9 @@ Claude lists resets only for its own CLI, and can require a recent version. Acco
 
 **API keys → Add key** creates a shared key (`sk-af-...`) or registers an existing device key value. Select its providers, accounts and models. Nothing is inherited from another service. Key values are shown once and stored as SHA-256 hashes.
 
-Selecting a key opens its **Usage** tab, with the same token and cost graphs as the Usage page limited to that key. Its **Settings** tab holds the editor. You can change the name, providers, accounts, models, daily request cap and expiry. The key value and usage history stay the same, and changes apply to the next request or WebSocket turn.
+Selecting a key opens its **Usage** tab, with the same token and cost graphs as the Usage page limited to that key. Its **Settings** tab holds the editor. You can change the name, providers, accounts, models, daily request cap, request size limit and expiry. The key value and usage history stay the same, and changes apply to the next request or WebSocket turn.
+
+**Request size limit (MiB)** takes a whole number from 1 to 1024. Empty uses the 50 MiB default. The body has to fit both as sent and after decompression. A larger request gets a 413 before it reaches the provider, and does not count against the daily cap. Requests are held in memory, so give the server memory to match a high limit. A reverse proxy or the provider can still accept less. The API field is `maxRequestBodyMiB`: leave it out of a patch to keep the saved value, or send `null` for the default.
 
 **Custom routing** under a provider replaces the routing from **Settings** for this key, for example a priority order of a main account followed by backups. See [Routing](routing.md).
 

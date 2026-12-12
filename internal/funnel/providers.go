@@ -361,11 +361,17 @@ func (a *App) provider(c *gin.Context) {
 	if c.Request.Method == "POST" {
 		var e error
 		var status int
-		body, status, e = readProviderBody(c)
+		// An unknown key is turned away before its body is read into memory.
+		limit, known := a.store.providerBodyLimit(value)
+		if !known {
+			fail(c, 401, "Supply a valid client key.")
+			return
+		}
+		body, status, e = readProviderBody(c, limit)
 		if e != nil {
 			message := "Invalid compressed request body."
 			if status == 413 {
-				message = "Request body too large."
+				message = requestBodyLimitMessage(limit)
 			} else if status == 415 {
 				message = "Supported request encodings: gzip, zstd."
 			}

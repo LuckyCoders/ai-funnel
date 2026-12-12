@@ -365,6 +365,9 @@ export function KeyForm({
   const [dailyLimit, setDailyLimit] = useState(
     String(clientKey?.dailyLimit ?? ""),
   );
+  const [requestBodyLimit, setRequestBodyLimit] = useState(
+    String(clientKey?.maxRequestBodyMiB ?? ""),
+  );
   const [expiresAt, setExpiresAt] = useState(
     clientKey?.expiresAt?.slice(0, 10) ?? "",
   );
@@ -396,6 +399,9 @@ export function KeyForm({
         name: data.name,
         grants,
         dailyLimit: data.dailyLimit ? Number(data.dailyLimit) : null,
+        maxRequestBodyMiB: data.maxRequestBodyMiB
+          ? Number(data.maxRequestBodyMiB)
+          : null,
         ...(clientKey &&
         data.expiresAt === (clientKey.expiresAt?.slice(0, 10) ?? "")
           ? {}
@@ -477,6 +483,7 @@ export function KeyForm({
     !clientKey ||
     name !== clientKey.name ||
     dailyLimit !== String(clientKey.dailyLimit ?? "") ||
+    requestBodyLimit !== String(clientKey.maxRequestBodyMiB ?? "") ||
     expiresAt !== (clientKey.expiresAt?.slice(0, 10) ?? "") ||
     JSON.stringify(grants) !== JSON.stringify(clientKey.grants);
   const Footer = inline ? "div" : DialogFooter;
@@ -577,6 +584,23 @@ export function KeyForm({
               }
               value={expiresAt}
               onChange={(e) => setExpiresAt(e.target.value)}
+              disabled={busy}
+            />
+          </Field>
+          <Field className={rowLayout}>
+            <FieldLabel htmlFor={`${formId}-request-size`}>
+              Request size limit (MiB)
+            </FieldLabel>
+            <Input
+              id={`${formId}-request-size`}
+              name="maxRequestBodyMiB"
+              type="number"
+              min="1"
+              max="1024"
+              step="1"
+              placeholder="50"
+              value={requestBodyLimit}
+              onChange={(e) => setRequestBodyLimit(e.target.value)}
               disabled={busy}
             />
           </Field>
