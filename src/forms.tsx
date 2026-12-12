@@ -365,6 +365,9 @@ export function KeyForm({
   const [dailyLimit, setDailyLimit] = useState(
     String(clientKey?.dailyLimit ?? ""),
   );
+  const [requestBodyLimit, setRequestBodyLimit] = useState(
+    String(clientKey?.maxRequestBodyMiB ?? ""),
+  );
   const [expiresAt, setExpiresAt] = useState(
     clientKey?.expiresAt?.slice(0, 10) ?? "",
   );
@@ -396,6 +399,9 @@ export function KeyForm({
         name: data.name,
         grants,
         dailyLimit: data.dailyLimit ? Number(data.dailyLimit) : null,
+        maxRequestBodyMiB: data.maxRequestBodyMiB
+          ? Number(data.maxRequestBodyMiB)
+          : null,
         ...(clientKey &&
         data.expiresAt === (clientKey.expiresAt?.slice(0, 10) ?? "")
           ? {}
@@ -477,6 +483,7 @@ export function KeyForm({
     !clientKey ||
     name !== clientKey.name ||
     dailyLimit !== String(clientKey.dailyLimit ?? "") ||
+    requestBodyLimit !== String(clientKey.maxRequestBodyMiB ?? "") ||
     expiresAt !== (clientKey.expiresAt?.slice(0, 10) ?? "") ||
     JSON.stringify(grants) !== JSON.stringify(clientKey.grants);
   const Footer = inline ? "div" : DialogFooter;
@@ -547,6 +554,30 @@ export function KeyForm({
             </FieldDescription>
           </Field>
         )}
+        <Field className={rowLayout}>
+          <FieldContent>
+            <FieldLabel htmlFor={`${formId}-request-body-limit`}>
+              Request size limit (MiB)
+            </FieldLabel>
+            <FieldDescription id={`${formId}-request-body-description`}>
+              Leave empty to use the server default of 95 MiB. Applies after
+              decompression too. Upstream services may accept less.
+            </FieldDescription>
+          </FieldContent>
+          <Input
+            id={`${formId}-request-body-limit`}
+            name="maxRequestBodyMiB"
+            type="number"
+            min="1"
+            max="95"
+            step="1"
+            placeholder="Server default (95)"
+            value={requestBodyLimit}
+            onChange={(e) => setRequestBodyLimit(e.target.value)}
+            aria-describedby={`${formId}-request-body-description`}
+            disabled={busy}
+          />
+        </Field>
         <FieldGroup className={cn(inline ? "gap-6" : "sm:flex-row")}>
           <Field className={rowLayout}>
             <FieldLabel htmlFor={`${formId}-daily-limit`}>

@@ -361,11 +361,12 @@ func (a *App) provider(c *gin.Context) {
 	if c.Request.Method == "POST" {
 		var e error
 		var status int
-		body, status, e = readProviderBody(c)
+		limit := a.store.providerBodyLimit(value)
+		body, status, e = readProviderBody(c, limit)
 		if e != nil {
 			message := "Invalid compressed request body."
 			if status == 413 {
-				message = "Request body too large."
+				message = requestBodyLimitMessage(limit)
 			} else if status == 415 {
 				message = "Supported request encodings: gzip, zstd."
 			}

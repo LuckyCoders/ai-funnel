@@ -64,7 +64,7 @@ func TestCompressedInputRejectsInvalidBodies(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest("POST", "/", bytes.NewReader(test.body))
 		c.Request.Header.Set("Content-Encoding", test.encoding)
-		_, status, err := readProviderBody(c)
+		_, status, err := readProviderBody(c, maxProviderBodyBytes)
 		if status != test.want || err == nil {
 			t.Fatalf("%s: %d, %v", test.encoding, status, err)
 		}
@@ -116,7 +116,7 @@ func TestProviderBodySizeBoundaries(t *testing.T) {
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())
 				c.Request = httptest.NewRequest("POST", "/", wire)
 				c.Request.Header.Set("Content-Encoding", encoding)
-				body, status, err := readProviderBody(c)
+				body, status, err := readProviderBody(c, maxProviderBodyBytes)
 				if status != tc.want || (err != nil) != (tc.want != 0) {
 					t.Fatalf("status %d, want %d: %v", status, tc.want, err)
 				}

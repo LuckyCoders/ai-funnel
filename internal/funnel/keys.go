@@ -80,6 +80,9 @@ func (a *App) keyHubToken(c *gin.Context, id string, issue bool) {
 }
 
 func validateKey(k Key, connections map[string]Connection, accounts map[string]string) error {
+	if k.MaxRequestBodyMiB != nil && (*k.MaxRequestBodyMiB < 1 || *k.MaxRequestBodyMiB > maxProviderBodyBytes>>20) {
+		return fmt.Errorf("Request size limit must be a whole number from 1 to %d MiB, or empty for the server default.", maxProviderBodyBytes>>20)
+	}
 	if strings.TrimSpace(k.Name) == "" || len(k.Name) > 80 || len(k.Grants) == 0 || len(k.Grants) > 30 || (k.DailyLimit != nil && *k.DailyLimit < 1) {
 		return fmt.Errorf("Supply a name, provider access, and a valid request limit.")
 	}
@@ -119,19 +122,20 @@ func validateKey(k Key, connections map[string]Connection, accounts map[string]s
 
 func (a *App) updateKey(c *gin.Context, id string) {
 	var b struct {
-		Enabled    *bool           `json:"enabled"`
-		Archived   *bool           `json:"archived"`
-		Name       *string         `json:"name"`
-		Grants     *[]Grant        `json:"grants"`
-		ExpiresAt  json.RawMessage `json:"expiresAt"`
-		DailyLimit json.RawMessage `json:"dailyLimit"`
-		HubResets  *bool           `json:"hubResets"`
-		HubEmails  *bool           `json:"hubEmails"`
+		Enabled           *bool           `json:"enabled"`
+		Archived          *bool           `json:"archived"`
+		Name              *string         `json:"name"`
+		Grants            *[]Grant        `json:"grants"`
+		ExpiresAt         json.RawMessage `json:"expiresAt"`
+		DailyLimit        json.RawMessage `json:"dailyLimit"`
+		MaxRequestBodyMiB json.RawMessage `json:"maxRequestBodyMiB"`
+		HubResets         *bool           `json:"hubResets"`
+		HubEmails         *bool           `json:"hubEmails"`
 	}
 	if !decode(c, &b) {
 		return
 	}
-	if b.Enabled == nil && b.Archived == nil && b.Name == nil && b.Grants == nil && b.ExpiresAt == nil && b.DailyLimit == nil && b.HubResets == nil && b.HubEmails == nil {
+	if b.Enabled == nil && b.Archived == nil && b.Name == nil && b.Grants == nil && b.ExpiresAt == nil && b.DailyLimit == nil && b.MaxRequestBodyMiB == nil && b.HubResets == nil && b.HubEmails == nil {
 		fail(c, 400, "Supply key settings to update.")
 		return
 	}
@@ -175,6 +179,13 @@ func (a *App) updateKey(c *gin.Context, id string) {
 				return fmt.Errorf("Supply a valid request limit.")
 			}
 		}
+		if b.MaxRequestBodyMiB != nil {
+			var limit *int
+			if err := json.Unmarshal(b.MaxRequestBodyMiB, &limit); err != nil {
+				return fmt.Errorf("Supply a whole-number request size limit in MiB, or null for the server default.")
+			}
+			k.MaxRequestBodyMiB = limit
+		}
 		if b.Archived != nil {
 			if *b.Archived {
 				if k.ArchivedAt == nil {
@@ -190,7 +201,7 @@ func (a *App) updateKey(c *gin.Context, id string) {
 			}
 		}
 		// A pause remains available even after an assigned connection was removed.
-		if b.Name != nil || b.Grants != nil || b.ExpiresAt != nil || b.DailyLimit != nil {
+		if b.Name != nil || b.Grants != nil || b.ExpiresAt != nil || b.DailyLimit != nil || b.MaxRequestBodyMiB != nil {
 			if err := validateKey(k, d.Connections, accounts); err != nil {
 				return err
 			}
@@ -213,11 +224,12 @@ func (a *App) updateKey(c *gin.Context, id string) {
 
 func (a *App) createKey(c *gin.Context) {
 	var b struct {
-		Name       string     `json:"name"`
-		Existing   string     `json:"existingKey"`
-		Grants     []Grant    `json:"grants"`
-		ExpiresAt  *time.Time `json:"expiresAt"`
-		DailyLimit *int       `json:"dailyLimit"`
+		Name              string     `json:"name"`
+		Existing          string     `json:"existingKey"`
+		Grants            []Grant    `json:"grants"`
+		ExpiresAt         *time.Time `json:"expiresAt"`
+		DailyLimit        *int       `json:"dailyLimit"`
+		MaxRequestBodyMiB *int       `json:"maxRequestBodyMiB"`
 	}
 	if !decode(c, &b) {
 		return
@@ -233,7 +245,7 @@ func (a *App) createKey(c *gin.Context) {
 		fail(c, 400, "Supply a valid existing key.")
 		return
 	}
-	k := Key{ID: token()[:24], Name: b.Name, Hash: digest(value), Prefix: value[:min(8, len(value)/2)], Enabled: true, ExpiresAt: b.ExpiresAt, DailyLimit: b.DailyLimit, Grants: b.Grants, Imported: b.Existing != "", CreatedAt: now()}
+	k := Key{ID: token()[:24], Name: b.Name, Hash: digest(value), Prefix: value[:min(8, len(value)/2)], Enabled: true, ExpiresAt: b.ExpiresAt, DailyLimit: b.DailyLimit, MaxRequestBodyMiB: b.MaxRequestBodyMiB, Grants: b.Grants, Imported: b.Existing != "", CreatedAt: now()}
 	if err := validateKey(k, a.store.read().Connections, a.accountProviders()); err != nil {
 		fail(c, 400, err.Error())
 		return

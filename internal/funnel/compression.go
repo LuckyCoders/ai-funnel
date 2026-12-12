@@ -17,8 +17,8 @@ import (
 const maxProviderBodyBytes = 95 << 20
 
 // Bound both wire bytes and decoded JSON before inspecting model access.
-func readProviderBody(c *gin.Context) ([]byte, int, error) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxProviderBodyBytes)
+func readProviderBody(c *gin.Context, limit int64) ([]byte, int, error) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 	raw, err := io.ReadAll(c.Request.Body)
 	if err != nil {
 		var sizeError *http.MaxBytesError
@@ -48,8 +48,8 @@ func readProviderBody(c *gin.Context) ([]byte, int, error) {
 	default:
 		return nil, 415, fmt.Errorf("unsupported content encoding")
 	}
-	body, err := io.ReadAll(io.LimitReader(reader, maxProviderBodyBytes+1))
-	if len(body) > maxProviderBodyBytes {
+	body, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if int64(len(body)) > limit {
 		return nil, 413, fmt.Errorf("decoded body too large")
 	}
 	if err != nil {
