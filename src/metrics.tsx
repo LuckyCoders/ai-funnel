@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { useHourCycle } from "./preferences.ts";
+import { useHourCycle, usePreferences } from "./preferences.ts";
+import { usageForDisplay } from "./usage-data.ts";
 import { Menu } from "@base-ui/react/menu";
 import { HugeiconsIcon as Icon } from "@hugeicons/react";
 import { ArrowDown01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
@@ -53,8 +54,7 @@ export const money = (n: number, precision?: number) =>
 export function costLabel(c?: Cost) {
   if (!c?.priced) return "Unpriced";
   const prefix = c.estimated ? "≈" : "";
-  if (!c.estimated && c.max - c.min <= 0.00001)
-    return `${prefix}${money(c.min)}`;
+  if (c.max - c.min <= 0.00001) return `${prefix}${money(c.min)}`;
   let low = money(c.min),
     high = money(c.max);
   if (low === high) {
@@ -130,6 +130,7 @@ function usageRows(
   daily: Record<string, DailyUsage> = {},
   hourly: Record<string, DailyUsage> = {},
   include: (provider: string) => boolean = () => true,
+  includeEstimatedUsage = false,
 ) {
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
@@ -189,19 +190,21 @@ function usageRows(
   }
   for (const value of Object.values((isHourly ? hourly : daily) ?? {})) {
     if (!include(value.provider)) continue;
+    const totals = usageForDisplay(value, includeEstimatedUsage);
+    if (!totals) continue;
     const date = new Date(isHourly ? (value.hour ?? "") : value.day);
     if (Number.isNaN(date.getTime()) || date < start || date > end) continue;
     const row = rows.get(key(date));
     if (!row) continue;
     for (const k of [...buckets, "total"] as const)
-      row.tokens[k] += value.tokens[k];
+      row.tokens[k] += totals.tokens[k];
     for (const k of buckets)
-      if (k !== "unclassified") row.cost[k] += value.cost[k];
-    row.min += value.cost.min;
-    row.max += value.cost.max;
-    row.unpriced += value.unpriced;
-    row.estimated += value.estimatedRequests ?? 0;
-    row.requests += value.requests;
+      if (k !== "unclassified") row.cost[k] += totals.cost[k];
+    row.min += totals.cost.min;
+    row.max += totals.cost.max;
+    row.unpriced += totals.unpriced;
+    row.estimated += totals.cost.estimated ? 1 : 0;
+    row.requests += totals.requests;
   }
   return { rows: [...rows.values()], isHourly, monthly };
 }
@@ -259,12 +262,21 @@ export function UsageMetrics({
   const [period, setPeriod] = useState<Period>("7d");
   const [selected, setSelected] = useState<Provider[]>([]);
   const hourCycle = useHourCycle();
+  const includeEstimatedUsage = usePreferences(
+    (state) => state.includeEstimatedUsage,
+  );
   const connected = [...new Set(connections.map((c) => c.provider))];
   // No provider selected means no filter.
   const active = selected.filter((p) => connected.includes(p));
   const shown = (provider: string) =>
     !active.length || active.includes(provider as Provider);
-  const { rows, isHourly, monthly } = usageRows(period, daily, hourly, shown);
+  const { rows, isHourly, monthly } = usageRows(
+    period,
+    daily,
+    hourly,
+    shown,
+    includeEstimatedUsage,
+  );
   const scope = [periods[period], ...active.map((p) => providerNames[p])].join(
     " · ",
   );
@@ -418,13 +430,13 @@ export function UsageMetrics({
         <Card key={kind} size="sm" className="gap-2 py-3">
           <CardHeader>
             <CardTitle>
-              {kind === "tokens" ? "Tokens" : "Estimated API cost"}{" "}
+              {kind === "tokens" ? "Tokens" : "API-equivalent cost"}{" "}
               <span className="text-muted-foreground">· {scope}</span>
             </CardTitle>
             <CardDescription>
               {kind === "tokens"
                 ? `${compact(total.cacheRead)} cache read · ${total.total ? Math.round((total.cacheRead / total.total) * 100) : 0}% of tokens`
-                : `USD${estimated ? ` · ${estimated} rough ${estimated === 1 ? "estimate" : "estimates"}` : ""}${unpriced ? ` · ${unpriced} unpriced ${unpriced === 1 ? "request" : "requests"}` : ""}`}
+                : `USD · ${includeEstimatedUsage ? "Including incomplete usage" : "Reported usage only"}${unpriced ? ` · ${unpriced} unpriced ${unpriced === 1 ? "request" : "requests"}` : ""}`}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex min-w-0 flex-col gap-3">

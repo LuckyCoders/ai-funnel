@@ -406,6 +406,12 @@ export function DashboardSettings({
   );
   const hour12 = usePreferences((state) => state.hour12);
   const setHour12 = usePreferences((state) => state.setHour12);
+  const includeEstimatedUsage = usePreferences(
+    (state) => state.includeEstimatedUsage,
+  );
+  const setIncludeEstimatedUsage = usePreferences(
+    (state) => state.setIncludeEstimatedUsage,
+  );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function run(task: () => Promise<void>) {
@@ -460,6 +466,19 @@ export function DashboardSettings({
               onSaved={onSaved}
             />
           ))}
+        <Section title="Usage statistics">
+          <Row
+            id="include-estimated-usage"
+            label="Include incomplete and estimated usage"
+            description="Adds interrupted requests and missing-usage estimates to charts and totals. Saved in this browser."
+          >
+            <Switch
+              id="include-estimated-usage"
+              checked={includeEstimatedUsage}
+              onCheckedChange={setIncludeEstimatedUsage}
+            />
+          </Row>
+        </Section>
         <Section title="Display">
           <Row
             id="hour12"

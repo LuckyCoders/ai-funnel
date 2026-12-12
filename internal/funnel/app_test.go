@@ -1070,7 +1070,10 @@ func TestEmbeddedService(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(persisted.read().Keys[before.ID], archived) || !reflect.DeepEqual(persisted.read().KeyUsage[before.ID], totals) {
+		savedUsage := persisted.read().KeyUsage[before.ID]
+		confirmed := savedUsage.Confirmed
+		savedUsage.Confirmed = nil
+		if !reflect.DeepEqual(persisted.read().Keys[before.ID], archived) || !reflect.DeepEqual(savedUsage, totals) || confirmed == nil || !reflect.DeepEqual(*confirmed, totals) {
 			t.Fatal("archive or lifetime usage lost on restart")
 		}
 		status, _ = request("POST", "/api/keys", admin, fmt.Sprintf(`{"name":"Duplicate","existingKey":%q,"grants":[{"connectionId":"codex","accountIds":null,"models":null}]}`, clientKey))

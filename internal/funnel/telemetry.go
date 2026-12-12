@@ -89,7 +89,7 @@ func (s usageSeries) add(r RequestLog) {
 	if old, ok := s.m[k]; ok {
 		v = old
 	}
-	v.add(*r.Tokens, *r.Cost)
+	v.addRequest(r)
 	s.m[k] = v
 }
 
@@ -111,6 +111,8 @@ type UsageTotals struct {
 	Requests          int    `json:"requests"`
 	Unpriced          int    `json:"unpriced"`
 	EstimatedRequests int    `json:"estimatedRequests,omitempty"`
+	// Stored independently so filtering survives request-log eviction.
+	Confirmed *UsageTotals `json:"confirmed,omitempty"`
 }
 
 func (v *UsageTotals) add(tokens Tokens, cost Cost) {
@@ -172,7 +174,7 @@ func (d *diskState) recordUsage(r RequestLog) {
 	for _, s := range d.usageSeries() {
 		s.add(r)
 	}
-	d.addKeyUsage(r.KeyID, *r.Tokens, *r.Cost)
+	d.addKeyUsage(r)
 	d.addAccountUsage(r)
 	d.pruneHourly()
 }
@@ -188,17 +190,17 @@ func (d *diskState) addAccountUsage(r RequestLog) {
 		d.AccountUsage[r.ConnectionID] = map[string]UsageTotals{}
 	}
 	v := d.AccountUsage[r.ConnectionID][r.AccountID]
-	v.add(*r.Tokens, *r.Cost)
+	v.addRequest(r)
 	d.AccountUsage[r.ConnectionID][r.AccountID] = v
 }
 
-func (d *diskState) addKeyUsage(keyID string, tokens Tokens, cost Cost) {
+func (d *diskState) addKeyUsage(r RequestLog) {
 	if d.KeyUsage == nil {
 		d.KeyUsage = map[string]UsageTotals{}
 	}
-	v := d.KeyUsage[keyID]
-	v.add(tokens, cost)
-	d.KeyUsage[keyID] = v
+	v := d.KeyUsage[r.KeyID]
+	v.addRequest(r)
+	d.KeyUsage[r.KeyID] = v
 }
 
 // Only opaque internal identifiers enter the SDK's usage identity, never the

@@ -18,6 +18,7 @@ func TestMissingUsageRangeUsesNearbyMeasuredRequests(t *testing.T) {
 	for i := 1; i <= 20; i++ {
 		peer := r
 		peer.ID, peer.At = fmt.Sprint(i), at.Add(-time.Duration(i)*time.Minute)
+		peer.Status = 200
 		peer.Tokens = &Tokens{Input: 100, Total: 100}
 		peer.Cost = &Cost{Priced: true, Min: float64(i), Max: float64(i)}
 		d.Requests = append(d.Requests, peer)
@@ -62,6 +63,7 @@ func TestMissingUsageDoesNotInventEvidence(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		peer := r
 		peer.ID = fmt.Sprint(i)
+		peer.Status = 200
 		peer.Tokens = &Tokens{Input: 100, Total: 100}
 		peer.Cost = &Cost{Priced: true, Min: 1, Max: 1}
 		d.Requests = append(d.Requests, peer)

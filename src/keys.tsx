@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { useHourCycle } from "./preferences.ts";
+import { useHourCycle, usePreferences } from "./preferences.ts";
+import { usageForDisplay } from "./usage-data.ts";
 import { HugeiconsIcon as Icon } from "@hugeicons/react";
 import {
   Add01Icon,
@@ -541,8 +542,11 @@ export function KeyUsageSummary({
   keys: PublicKey[];
   usage?: Record<string, UsageTotals>;
 }) {
+  const includeEstimatedUsage = usePreferences(
+    (state) => state.includeEstimatedUsage,
+  );
   const entries = keys.map((key) => {
-    const totals = usage[key.id];
+    const totals = usageForDisplay(usage[key.id], includeEstimatedUsage);
     return {
       key,
       totals,
@@ -562,7 +566,8 @@ export function KeyUsageSummary({
           entries.some(
             ({ totals }) =>
               totals &&
-              (totals.cost.max - totals.cost.min > 0.00001 ||
+              (totals.cost.estimated ||
+                totals.cost.max - totals.cost.min > 0.00001 ||
                 totals.unpriced > 0),
           );
         const title =

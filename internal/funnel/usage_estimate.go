@@ -29,7 +29,7 @@ func (d *diskState) estimateMissingUsage(r RequestLog) *Cost {
 	}
 	var samples, sameTransport []sample
 	for _, peer := range d.Requests {
-		if peer.ID == r.ID || peer.Provider != r.Provider || peer.KeyID != r.KeyID || peer.ConnectionID != r.ConnectionID || peer.AccountID != r.AccountID || peer.Model != r.Model || peer.Tokens == nil || peer.Tokens.Total <= 0 || peer.Cost == nil || !peer.Cost.Priced || peer.Cost.Estimated {
+		if peer.ID == r.ID || peer.Provider != r.Provider || peer.KeyID != r.KeyID || peer.ConnectionID != r.ConnectionID || peer.AccountID != r.AccountID || peer.Model != r.Model || !confirmedUsage(peer) || peer.Tokens.Total <= 0 || !peer.Cost.Priced {
 			continue
 		}
 		upper := peer.Cost.Max
@@ -71,22 +71,27 @@ func (d *diskState) estimateMissingUsage(r RequestLog) *Cost {
 func (d *diskState) replaceUnpricedCost(index int, cost Cost) {
 	r := d.Requests[index]
 	d.Requests[index].Cost = &cost
+	update := func(v *UsageTotals) {
+		v.addCost(cost)
+		v.Unpriced--
+		if v.Confirmed != nil && confirmedUsage(r) {
+			v.Confirmed.addCost(cost)
+			v.Confirmed.Unpriced--
+		}
+	}
 	for _, s := range d.usageSeries() {
 		key, _ := s.bucket(r.At, r.Provider, r.KeyID)
 		if v, ok := s.m[key]; ok {
-			v.addCost(cost)
-			v.Unpriced--
+			update(&v.UsageTotals)
 			s.m[key] = v
 		}
 	}
 	if v, ok := d.KeyUsage[r.KeyID]; ok {
-		v.addCost(cost)
-		v.Unpriced--
+		update(&v)
 		d.KeyUsage[r.KeyID] = v
 	}
 	if v, ok := d.AccountUsage[r.ConnectionID][r.AccountID]; ok {
-		v.addCost(cost)
-		v.Unpriced--
+		update(&v)
 		d.AccountUsage[r.ConnectionID][r.AccountID] = v
 	}
 }

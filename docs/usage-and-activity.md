@@ -6,6 +6,10 @@ The **Usage** page graphs token totals and estimated API-equivalent cost for Tod
 
 The backend uses the SDK's non-overlapping token accounting. Daily totals are stored separately from the request log, so they outlive evicted requests. Hourly totals cover the last two days.
 
+Statistics use completed requests with reported, classified token usage by default. **Settings → Usage statistics → Include incomplete and estimated usage** adds interrupted requests and estimates for missing usage. The switch is off by default and saved in the current browser. It applies to charts, key comparisons, custom upstream-key totals and cost visibility in Activity. A cost that includes incomplete or inferred usage is marked `≈`; enabling the switch does not mark fully reported amounts as approximate.
+
+The two sets of totals are saved independently, so switching views does not rebuild or double-count requests. Upgrades retain measured historical totals and remove incomplete requests identifiable in the retained log. Outcomes of older, already evicted requests cannot be reconstructed. Future confirmed totals survive log eviction and restarts.
+
 ## Cost estimates
 
 Each request is priced when it completes, using the [OpenAI](https://developers.openai.com/api/docs/pricing) and [Claude](https://platform.claude.com/docs/en/about-claude/pricing) public API price tables as checked on 11 November 2026, with GPT-6.2 Sol and Astra added on 10 December 2026 and GPT-6.3 Astra on 11 December 2026. A custom upstream's GPT models, including `openai/`-prefixed IDs, are estimated at OpenAI's price. The price version is stored with the request, and later price changes do not alter it. Long-context and supported service-tier rates apply. GPT-6.2 Ultrafast requests made through 28 February 2027, Pacific time, use the 3× promotional rate, and later ones 6×. GPT-6.3 Astra has no published Flex or Ultrafast price, so those requests stay unpriced. Codex auto-review requests are free and count as $0.
@@ -38,4 +42,6 @@ Account emails throughout the dashboard and upstream base URLs on the Connection
 
 If a custom upstream closes a response without token usage, Funnel shows a rough cost range when it has at least three measured requests for the same client key, connection, upstream key and model. It prefers the same transport and uses up to 20 nearest requests within 72 hours. The range starts at zero and ends at their 90th-percentile recorded cost. Actual cost can fall outside this reference range.
 
-Usage summaries show one amount: the range midpoint rounded to cents, with `≈` for approximate costs. The full range is available in the cost breakdown and request details. These requests are counted as rough estimates; they do not add invented token counts or change request outcomes. Retained requests are backfilled on restart; estimates already saved stay unchanged. With insufficient reference data, a request remains unpriced.
+With incomplete usage enabled, summaries show one amount: the range midpoint rounded to cents, with `≈` for approximate costs. The full range is available in the cost breakdown and request details. These requests are counted as rough estimates; they do not add invented token counts or change request outcomes. Retained requests are backfilled on restart; estimates already saved stay unchanged. With insufficient reference data, a request remains unpriced.
+
+Reported token counts are not a provider invoice. Cache-write retention can leave a price range even with reported usage; actual charges depend on the upstream's tariff and billing records.

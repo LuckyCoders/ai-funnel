@@ -627,7 +627,7 @@ test("lifetime key charts rank cost and tokens independently", async ({
   await page.reload();
   await page.getByRole("link", { name: "API keys", exact: true }).click();
   await expect(cost.getByRole("listitem").first()).toContainText(
-    "$6.00 to $8.00 · ≈100%",
+    "≈$7.00 · ≈100%",
   );
   await expect(cost.getByText("Unpriced", { exact: true })).toBeVisible();
 });
@@ -1171,12 +1171,12 @@ test("usage accounting, hub settings and request filters", async ({ page }) => {
   await expect(page.getByRole("tooltip")).toContainText("800");
   const periods = page.getByRole("group", { name: "Usage period" });
   for (const [period, total, cost] of [
-    ["Today", "1.1K", "$0.0015"],
-    ["Month", "2.2K", "$0.003"],
-    ["90d", "3.3K", "$0.0044"],
-    ["Year", "4.4K", "$0.0059"],
-    ["All time", "5.5K", "$0.0074"],
-    ["Week", "1.1K", "$0.0015"],
+    ["Today", "1.1K", "$0.00"],
+    ["Month", "2.2K", "$0.00"],
+    ["90d", "3.3K", "$0.00"],
+    ["Year", "4.4K", "$0.01"],
+    ["All time", "5.5K", "$0.01"],
+    ["Week", "1.1K", "$0.00"],
   ]) {
     const common = ["Today", "Week", "Month"].includes(period);
     if (common)
@@ -1806,7 +1806,7 @@ test("usage lists each custom provider and its upstream keys", async ({
   );
   await expect(row(remote, "Primary upstream key")).toContainText("$0.12");
   await expect(row(remote, "Backup key")).toContainText("Paused");
-  await expect(row(remote, "Backup key")).toContainText("$0.02 to $0.03 +");
+  await expect(row(remote, "Backup key")).toContainText("≈$0.03 +");
   await expect(row(remote, "Backup key")).toContainText("1 unpriced");
   await expect(row(remote, "Unused key")).toContainText(
     "0 requests · 0 tokens",
