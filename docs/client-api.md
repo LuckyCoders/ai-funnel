@@ -32,7 +32,7 @@ Use Claude Code for Claude subscription traffic. Current Claude model IDs work t
 
 ## Compression
 
-Provider requests accept gzip and zstd bodies. The body has to fit the key's request size limit both as sent and after decompression. The limit is 50 MiB unless the key sets [its own](accounts-and-keys.md#api-keys). A larger body returns 413 with the limit in the message, and so does a larger turn on a Codex WebSocket. HTTP responses negotiate gzip or zstd through `Accept-Encoding`, including SSE with per-event flushing. Codex WebSockets negotiate permessage-deflate.
+Provider requests accept gzip and zstd bodies. The body has to fit the key's request size limit both as sent and after decompression. The limit is 50 MiB unless the key sets [its own](accounts-and-keys.md#api-keys). A larger body returns 413 with the limit in the message. So does a turn on a Codex WebSocket whose message is larger once decoded. HTTP responses negotiate gzip or zstd through `Accept-Encoding`, including SSE with per-event flushing. Codex WebSockets negotiate permessage-deflate.
 
 Upstream, large Codex HTTP requests are sent with zstd and large Claude Messages requests with gzip. Claude Code only compresses requests sent to Anthropic's own hostname, so with a custom base URL it sends plain JSON to the proxy and the proxy compresses the provider hop.
 
