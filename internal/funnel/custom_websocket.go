@@ -23,10 +23,11 @@ type customWebsocketFrame struct {
 	err  error
 }
 
-// Limit both the compressed wire message and the decompressed JSON payload.
+// A message is read through its decompressor up to the limit, which bounds
+// the decoded payload and, with it, how much of the wire message is read. The
+// library's own read limit would close the socket without saying why.
 func customWebsocketRead(conn *websocket.Conn, limit int64, done <-chan struct{}) <-chan customWebsocketFrame {
 	frames := make(chan customWebsocketFrame, 1)
-	conn.SetReadLimit(limit)
 	go func() {
 		for {
 			kind, reader, err := conn.NextReader()
