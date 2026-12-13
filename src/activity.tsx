@@ -77,6 +77,9 @@ interface Option {
 }
 const duration = (ms?: number) =>
   !ms ? "-" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+// Only a model list request or a WebSocket that never opened names no model.
+const requested = (r: RequestLog) =>
+  r.model || (r.transport === "WS" ? "WebSocket connect" : "Model discovery");
 // A request that produced no output, such as model discovery, has no speed.
 const speed = (r: RequestLog) =>
   r.tokens &&
@@ -459,9 +462,7 @@ export function ActivityLog({
                       </TableCell>
                     )}
                     <TableCell>
-                      <p className="max-w-48 truncate">
-                        {r.model || "Model discovery"}
-                      </p>
+                      <p className="max-w-48 truncate">{requested(r)}</p>
                       {r.reasoning && (
                         <p className="text-xs text-muted-foreground">
                           {r.reasoning} reasoning
@@ -704,7 +705,7 @@ function RequestDetails({
     [
       "Model",
       [
-        ["Requested", r.model || "Model discovery"],
+        ["Requested", requested(r)],
         ["Priced as", r.cost?.model || "-"],
         ["Reasoning", r.reasoning || "-"],
         ["Service tier", r.cost?.tier || "default"],

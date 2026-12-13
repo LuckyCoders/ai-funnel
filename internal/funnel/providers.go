@@ -396,7 +396,11 @@ func (a *App) provider(c *gin.Context) {
 	conn, grant, keyID, status, message := a.authorizeProvider(provider, id, value, model, !isWS, nil, nil)
 	if status != 200 {
 		if keyID != "" {
-			a.logRequest(RequestLog{ID: token()[:24], At: now(), ConnectionID: id, Provider: provider, KeyID: keyID, Model: model, Status: status, Transport: "HTTP", ErrorCode: "access_denied"})
+			transport := "HTTP"
+			if isWS {
+				transport = "WS"
+			}
+			a.logRequest(RequestLog{ID: token()[:24], At: now(), ConnectionID: id, Provider: provider, KeyID: keyID, Model: model, Status: status, Transport: transport, ErrorCode: "access_denied"})
 		}
 		fail(c, status, message)
 		return
