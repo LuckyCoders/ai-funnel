@@ -158,6 +158,8 @@ Screenshots use anonymized data. Account emails are blurred by the dashboard's d
 
 ## Development
 
+Repeatable SSH checks for discovery, inference and custom upstreams: [diagnostic scripts](scripts/diagnostics/README.md).
+
 ```sh
 pnpm dev          # builds the UI, runs the Go backend against DATA_DIR
 pnpm lint
