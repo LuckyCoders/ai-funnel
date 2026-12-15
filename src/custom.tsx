@@ -381,6 +381,7 @@ function CustomConnectionForm({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [clearProxy, setClearProxy] = useState(false);
   const [wireApi, setWireApi] = useState(c?.wireApi ?? "responses");
   const [streaming, setStreaming] = useState(c?.supportsStreaming ?? true);
   const [nonStreaming, setNonStreaming] = useState(
@@ -401,6 +402,7 @@ function CustomConnectionForm({
         c ? "PATCH" : "POST",
         {
           ...text,
+          clearProxy,
           ...(c ? {} : { provider: "custom" }),
           wireApi,
           supportsStreaming: streaming,
@@ -476,6 +478,32 @@ function CustomConnectionForm({
             {/* Kept mounted so closed fields are still submitted. */}
             <CollapsibleContent keepMounted className="data-closed:hidden">
               <FieldGroup>
+                {input(
+                  "proxyUrl",
+                  "SOCKS5 proxy",
+                  {
+                    type: "password",
+                    autoComplete: "off",
+                    placeholder:
+                      c?.proxyAddress || "socks5h://user:password@host:port",
+                    disabled: busy || clearProxy,
+                  },
+                  c?.proxyAddress
+                    ? `Configured at ${c.proxyAddress}. Leave empty to keep it.`
+                    : "Optional. Used by accounts without their own proxy.",
+                )}
+                {c?.proxyAddress && (
+                  <Field orientation="horizontal">
+                    <Checkbox
+                      id="clear-connection-proxy"
+                      checked={clearProxy}
+                      onCheckedChange={(value) => setClearProxy(!!value)}
+                    />
+                    <FieldLabel htmlFor="clear-connection-proxy">
+                      Remove saved proxy
+                    </FieldLabel>
+                  </Field>
+                )}
                 <Field>
                   <FieldLabel htmlFor="custom-wire-api">API</FieldLabel>
                   <Select
@@ -628,6 +656,10 @@ export function CustomAccountsPanel({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [editing, setEditing] = useState<
+    PublicConnection["accounts"][number] | null
+  >(null);
+  const [clearAccountProxy, setClearAccountProxy] = useState(false);
   async function run(task: () => Promise<unknown>) {
     setBusy(true);
     setError("");
@@ -659,6 +691,17 @@ export function CustomAccountsPanel({
               <PrivateText>{account.name}</PrivateText>
             </p>
             <div className="flex items-center gap-1">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setClearAccountProxy(false);
+                  setEditing(account);
+                }}
+              >
+                Edit key
+              </Button>
               {account.status !== "active" && (
                 <Badge variant="secondary">Paused</Badge>
               )}
@@ -729,6 +772,17 @@ export function CustomAccountsPanel({
               disabled={busy}
             />
           </Field>
+          <Field>
+            <FieldLabel htmlFor="custom-account-proxy">SOCKS5 proxy</FieldLabel>
+            <Input
+              id="custom-account-proxy"
+              name="proxyUrl"
+              type="password"
+              autoComplete="off"
+              placeholder="Inherit connection proxy"
+              disabled={busy}
+            />
+          </Field>
         </FieldGroup>
         <FieldDescription>
           Requests rotate through the active keys. A client key can be limited
@@ -744,6 +798,92 @@ export function CustomAccountsPanel({
           Add upstream key
         </Button>
       </form>
+      {editing && (
+        <Dialog title={`Edit ${editing.name}`} onClose={() => setEditing(null)}>
+          <form
+            className="flex flex-col gap-5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const fields = Object.fromEntries(
+                new FormData(event.currentTarget),
+              );
+              void run(async () => {
+                await api(path(editing.id), "PATCH", {
+                  ...fields,
+                  clearProxy: clearAccountProxy,
+                });
+                setEditing(null);
+              });
+            }}
+          >
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="edit-upstream-name">Name</FieldLabel>
+                <Input
+                  id="edit-upstream-name"
+                  name="name"
+                  defaultValue={editing.name}
+                  maxLength={80}
+                  required
+                  disabled={busy}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="edit-upstream-key">
+                  Replace upstream key
+                </FieldLabel>
+                <Input
+                  id="edit-upstream-key"
+                  name="apiKey"
+                  type="password"
+                  autoComplete="off"
+                  disabled={busy}
+                />
+                <FieldDescription>
+                  Leave empty to keep the saved key.
+                </FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="edit-upstream-proxy">
+                  SOCKS5 proxy
+                </FieldLabel>
+                <Input
+                  id="edit-upstream-proxy"
+                  name="proxyUrl"
+                  type="password"
+                  autoComplete="off"
+                  disabled={busy || clearAccountProxy}
+                  placeholder={
+                    editing.proxyAddress || "Inherit connection proxy"
+                  }
+                />
+                <FieldDescription>
+                  {editing.proxyAddress
+                    ? `Configured at ${editing.proxyAddress}. Leave empty to keep it.`
+                    : "Empty inherits the connection proxy."}
+                </FieldDescription>
+              </Field>
+              {editing.proxyAddress && (
+                <Field orientation="horizontal">
+                  <Checkbox
+                    id="clear-account-proxy"
+                    checked={clearAccountProxy}
+                    onCheckedChange={(value) => setClearAccountProxy(!!value)}
+                  />
+                  <FieldLabel htmlFor="clear-account-proxy">
+                    Use connection proxy
+                  </FieldLabel>
+                </Field>
+              )}
+            </FieldGroup>
+            <DialogFooter>
+              <Button type="submit" disabled={busy}>
+                {busy && <Spinner />}Save
+              </Button>
+            </DialogFooter>
+          </form>
+        </Dialog>
+      )}
       {error && <ErrorMessage>{error}</ErrorMessage>}
     </div>
   );

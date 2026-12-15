@@ -107,3 +107,7 @@ Claude resets use Claude's own endpoints through `api-call`, so a hub client can
 
 - `GET https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1` returns usage with the `cedar_ember` reset listing. A bearer that may not redeem gets usage without it.
 - `POST https://api.anthropic.com/api/organizations/{organization}/reset_rate_limits` with `{"program":"cedar_ember","grant_id":"…","request_id":"…"}` redeems the chosen grant and answers `{"result":"reset"}`, `already_used`, `not_limited` or `ineligible`. Any organization value works, because the funnel uses the account's own. Repeating a `request_id` returns the first answer without redeeming again.
+
+## SOCKS5 for custom providers
+
+Set a `socks5://` or `socks5h://` URL with a host and port under Advanced settings. An upstream key can override its connection's proxy. Leave the password field blank to keep the saved value, or explicitly clear it to restore inheritance. The dashboard returns an address without credentials. Discovery, HTTP, SSE and new Responses WebSocket connections use the configured proxy; a failed proxy does not fall back to direct access. Reconnect open sockets after changing settings. Native OAuth connections are outside this change.

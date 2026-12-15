@@ -47,6 +47,7 @@ type Key struct {
 	HasHubKey         bool       `json:"hasHubKey,omitempty"`
 }
 type Connection struct {
+	ProxyURL  string    `json:"proxyUrl,omitempty"`
 	ID        string    `json:"id"`
 	Provider  string    `json:"provider"`
 	Name      string    `json:"name"`
@@ -72,6 +73,7 @@ type Connection struct {
 }
 
 type CustomAccount struct {
+	ProxyURL   string     `json:"proxyUrl,omitempty"`
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
 	APIKey     string     `json:"apiKey"`

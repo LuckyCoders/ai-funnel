@@ -27,6 +27,7 @@ type Quota struct {
 	ResetsAt  *time.Time `json:"resetsAt"`
 }
 type Account struct {
+	ProxyAddress string        `json:"proxyAddress,omitempty"`
 	ID           string        `json:"id"`
 	Name         string        `json:"name"`
 	Email        string        `json:"email"`

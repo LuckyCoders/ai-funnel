@@ -143,6 +143,15 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, keyID string) {
 	}
 	dialer := *websocket.DefaultDialer
 	dialer.HandshakeTimeout, dialer.EnableCompression = 15*time.Second, true
+	proxyClient, proxyErr := customClient(conn, account)
+	if proxyErr != nil {
+		fail(c, 502, "Could not configure upstream proxy.")
+		return
+	}
+	if transport, ok := proxyClient.Transport.(*http.Transport); ok {
+		dialer.NetDialContext = transport.DialContext
+		dialer.Proxy = transport.Proxy
+	}
 	upstream, response, err := dialer.DialContext(c.Request.Context(), target.String(), headers)
 	if response != nil && response.Body != nil {
 		defer response.Body.Close()

@@ -21,6 +21,7 @@ export interface Billing {
   anchor: string;
 }
 export interface Account {
+  proxyAddress?: string;
   id: string;
   name: string;
   email: string;
@@ -47,6 +48,7 @@ export interface Account {
   };
 }
 export interface PublicConnection {
+  proxyAddress?: string;
   id: string;
   provider: Provider;
   name: string;
