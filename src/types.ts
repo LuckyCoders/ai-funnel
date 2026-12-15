@@ -107,6 +107,7 @@ export interface PublicKey {
   lastUsedAt: string | null;
   requestsToday: number;
   hasHubKey?: boolean;
+  hasWidget?: boolean;
   hubResets?: boolean;
   hubEmails?: boolean;
 }

@@ -53,6 +53,8 @@ type Key struct {
 	HubResets           bool       `json:"hubResets,omitempty"`
 	HubEmails           bool       `json:"hubEmails,omitempty"`
 	HasHubKey           bool       `json:"hasHubKey,omitempty"`
+	WidgetHash          string     `json:"widgetHash,omitempty"`
+	HasWidget           bool       `json:"hasWidget,omitempty"`
 }
 type Connection struct {
 	ConnectorRouting ConnectorRouting `json:"connectorRouting"`

@@ -13,7 +13,9 @@ import (
 
 func (k Key) public() Key {
 	k.HasHubKey = k.HubHash != ""
+	k.HasWidget = k.WidgetHash != ""
 	k.Hash, k.HubHash = "", ""
+	k.WidgetHash = ""
 	k.BaseURL = "/keys/" + k.ID + "/v1"
 	return k
 }
@@ -253,6 +255,7 @@ func (a *App) updateKey(c *gin.Context, id string) {
 				k.Enabled = false
 				// Restoring a key must not silently revive a shared hub key.
 				k.HubHash = ""
+				k.WidgetHash = ""
 			} else if k.ArchivedAt != nil {
 				k.ArchivedAt = nil
 				k.Enabled = false

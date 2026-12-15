@@ -92,6 +92,25 @@ This is a subscription cutoff, not a spending cap. Requests already in flight an
 
 **Archive** revokes a key's access and keeps its settings and lifetime usage. Archived keys are listed under **Archived** and can be restored. A restored key stays paused until you enable it.
 
+## Read-only usage widget
+
+Open a key's **Settings** and find **Usage widget** below **Usage hub**. **Create widget link** issues a separate read-only link; **Regenerate widget link** immediately invalidates the previous link. **Revoke link** disables it without changing the client API key or hub key. Copy the link when it is generated: only its hash is stored, so it cannot be recovered later.
+
+The address has the form `/widget/<key-id>#<widget-secret>`. Keep the complete address, including the fragment, when sharing it or adding an OBS browser source. The fragment is not sent in the page request or HTTP referrer; the widget sends its capability as a bearer only to its own read-only data endpoint. Anyone with the link can see this key's name, budgets, usage totals and recent model names, but not credentials, account identities, prompts or response text. A widget capability cannot generate requests or manage the service.
+
+A widget-only domain needs to proxy only `/widget/*` to Funnel, preserving the path and the Authorization header. HTML, JavaScript, lazy-loaded chunks, CSS, fonts, favicon and data are all served under this prefix; the dashboard routes `/assets/*` and `/api/*` do not need to be exposed. No dashboard login or cross-origin access is needed. Updates currently use polling at the selected interval, not WebSocket push.
+
+- **Normal** shows all configured remaining budgets, reset times, token and cost history charts, recorded spend, output speed, a five-minute sparkline and recent requests. Each history chart has its own top-right eye button to hide or show the yellow horizontal limit line. If either token or cost has a matching configured limit, both charts show cumulative usage in the same current UTC calendar day, week (Monday start) or month, with an explicit start date. Without either matching limit, both charts keep hourly usage for Today and daily usage for the last 7 or 30 days. Only a chart with its own matching limit shows a line and eye button. Hiding a limit line never changes either chart period. Earlier usage is available through Date range or All time.
+- Calendar budget charts use hourly history where complete, falling back to daily totals when hourly history has expired or is partial. They never add daily and hourly totals twice. In key details, chart summaries use the same period's budget accounting, explicitly separating recorded usage, reservations and unknown final usage. A dotted accounting line shows the current used + reserved total when reservations or missing history make it differ from the recorded history curve; it is not a reconstructed spending timeline. Charts reload when dashboard key data or budget settlements change.
+- **Mini** shows one compact card with used + reserved / limit figures for configured budgets, without charts, header or footer. Multiple budgets appear as rows in the same card. Unknown usage stays Unknown; keys without budgets show total recorded cost / No limit. Layout and refresh controls appear on hover or keyboard focus.
+- **OBS** provides a transparent page background and an overlay with large, bold budget and session figures. Layout controls appear on hover or keyboard focus.
+- Refresh intervals are 5, 10, 30 or 60 seconds. The latency indicator measures the widget update round trip, not upstream model latency. Layout and refresh are saved in the URL, for example `?mode=obs&refresh=10` before the fragment.
+- Remaining budgets use the same accounting as key enforcement, including reservations and unresolved usage. No configured budget means **No limit**, not a fabricated prepaid balance. Unknown prior usage stays **Unknown** and is shown as blocked rather than spent.
+- Time remaining is an estimate using retained successful request records over the last ten minutes, ignoring future budget resets. Output speed requires measured first-token and completion timing. Evicted records and unreported usage cannot contribute to these estimates.
+- **Reset session** resets only the counters in the current view, not billing or key budgets. Reloading starts a new local session.
+
+Widget reads never contact upstream providers. Links continue to display usage while the key is paused, stop working on expiration, and are cleared on archive. A new link is required after restoring an archived key. A revoked or expired link clears the displayed data on its next update.
+
 ## T3 Code usage hub
 
 In **Settings**, generate a hub key. In T3 Code, add a CLIProxyAPI hub with the service's root URL and that management key. Replacing the key invalidates the old one.

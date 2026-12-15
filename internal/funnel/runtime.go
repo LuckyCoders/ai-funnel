@@ -335,6 +335,25 @@ func (a *App) middleware(c *gin.Context) {
 		a.dashboard(c)
 		return
 	}
+	if strings.HasPrefix(path, "/widget/") {
+		c.Header("Referrer-Policy", "no-referrer")
+		c.Header("X-Robots-Tag", "noindex, nofollow")
+		if strings.HasPrefix(path, "/widget/assets/") || path == "/widget/favicon.svg" {
+			a.widgetAsset(c, strings.TrimPrefix(path, "/widget/"))
+			return
+		}
+		parts := strings.Split(strings.TrimPrefix(path, "/widget/"), "/")
+		if len(parts) == 2 && parts[1] == "data" {
+			a.widgetData(c, parts[0])
+			return
+		}
+		if len(parts) != 1 || parts[0] == "" {
+			fail(c, 404, "Widget route not found.")
+			return
+		}
+		a.frontendPage(c, "/widget/")
+		return
+	}
 	if strings.HasPrefix(path, "/keys/") {
 		a.keyProvider(c)
 		return
@@ -353,7 +372,8 @@ func (a *App) middleware(c *gin.Context) {
 	}
 	p := filepath.Join(a.dist, filepath.Clean("/"+path))
 	if info, e := os.Stat(p); e != nil || info.IsDir() {
-		p = filepath.Join(a.dist, "index.html")
+		a.frontendPage(c, "/")
+		return
 	}
 	c.Header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 	c.Status(http.StatusOK)

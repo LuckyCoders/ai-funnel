@@ -20,6 +20,7 @@ import type {
 import { providerNames } from "./types";
 import { api, relative } from "./api";
 import { KeyForm } from "./forms";
+import { KeyWidgetAccess } from "./key-widget-access";
 import {
   BudgetReconciliation,
   type PendingBudget,
@@ -316,6 +317,14 @@ export function KeyManager({
               </div>
               {!selected.archivedAt && (
                 <KeyHubAccess
+                  key={selected.id}
+                  clientKey={selected}
+                  origin={origin}
+                  onSaved={onSaved}
+                />
+              )}
+              {!selected.archivedAt && (
+                <KeyWidgetAccess
                   key={selected.id}
                   clientKey={selected}
                   origin={origin}

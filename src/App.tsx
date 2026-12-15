@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, useRoutes } from "react-router";
 import { HugeiconsIcon as Icon } from "@hugeicons/react";
 import {
@@ -126,8 +126,18 @@ function cardStatus(c: PublicConnection) {
   return null;
 }
 
+const KeyWidget = lazy(() => import("./widget.tsx"));
+
 export function App() {
   return useRoutes([
+    {
+      path: "/widget/:keyId",
+      element: (
+        <Suspense fallback={<p role="status">Loading widget...</p>}>
+          <KeyWidget />
+        </Suspense>
+      ),
+    },
     ...tabs.map(({ id, path }) => ({ path, element: <Dashboard tab={id} /> })),
     { path: "*", element: <Navigate to="/usage" replace /> },
   ]);

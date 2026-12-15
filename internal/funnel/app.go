@@ -507,6 +507,10 @@ func (a *App) dashboard(c *gin.Context) {
 		a.keyHubToken(c, parts[1], m == "POST")
 		return
 	}
+	if len(parts) == 3 && parts[0] == "keys" && parts[2] == "widget-token" && (m == "POST" || m == "DELETE") {
+		a.keyWidgetToken(c, parts[1], m == "POST")
+		return
+	}
 	if len(parts) == 3 && parts[0] == "keys" && parts[2] == "usage" && m == "GET" {
 		a.keyUsage(c, parts[1])
 		return
