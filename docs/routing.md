@@ -1,5 +1,15 @@
 # Routing
 
+## Connector selection and limits
+
+In **Connections → Manage → Routing**, **Relative capacity** sets a connector's weight (default 1), and **Maximum concurrent requests** sets an optional shared limit. The key's own URL compares active requests divided by weight, rotates equal-load choices and skips connectors at their limit. The limit also applies to direct connector URLs. HTTP/SSE holds its slot through completion; a WebSocket holds its connector slot until it closes.
+
+These settings use dashboard-authenticated `PATCH /api/connections/<id>/routing` with `weight` (0.01–1000) and `maxConcurrentRequests` (1–100000 or `null`). An omitted field preserves its value. They configure selection between connectors; account routing below remains inside each connector.
+
+For custom upstreams, 429 and 502/503/504 responses or transport failures cool the affected account/model. `Retry-After` participates in the delay; after cooldown, one probe is admitted. Other models and healthy permitted accounts remain available. Model discovery is permission information and keeps cooling models visible. Native account cooldown continues to use the SDK. No request already sent is retried on another connector.
+
+Stateful HTTP Responses continuation pins both connection and account using retained response/conversation affinity. Permissions and upstream identity are rechecked before forwarding. A changed or unavailable route returns an error. With several permitted native Codex connectors, the first WebSocket model frame selects a compatible connector, which stays pinned for the socket.
+
 **Settings → Codex routing** and **Claude routing** choose how requests spread across the accounts a key may use. Changes are saved encrypted and apply to the next selection without a restart.
 
 ![Settings dialog with Codex and Claude routing strategies, banked reset and usage hub options](screenshots/settings-routing.png)

@@ -14,23 +14,23 @@ Gemini, Vertex AI, Grok and the other CLIProxyAPI providers appear under **Unsup
 
 ### Adding a custom provider
 
-**Connections → Add custom provider** connects an OpenAI-compatible service. Enter its base URL and an upstream key, the credential that service issued you. The model list is read from the service's `/models` endpoint; if it has none, list the models under **Advanced settings**. The refresh button on the card reads the list again.
+**Connections → Add custom provider** connects an OpenAI-compatible service. Only the base URL is required. Add the service's upstream keys afterward as accounts under **Manage → Upstream keys**. Adding the first account attempts to read the service's `/models` endpoint; if it has none, list models under **Advanced settings** or retry the refresh button on the card. Without active accounts, the connection cannot serve requests.
 
 To use another Funnel as an upstream, enter the base URL its **Manage → Setup** tab shows and a client key from that Funnel. Both Codex URLs work, `/providers/codex/codex/v1` and `/providers/codex/codex/backend-api/codex`, as does another custom provider's URL. Only the model list is read from it. That Funnel's accounts, quotas and limits do not appear here.
 
 **Advanced settings** also choose the API the connection serves (Responses or Chat Completions), turn off streaming or non-streaming requests the service rejects, and set the values used in the generated client configs.
 
-If a Responses service accepts WebSocket connections, turn on **WebSockets** in Advanced settings. It needs streaming and is off until you turn it on. The Codex snippet under **Manage → Setup** then enables the WebSocket transport. Access and the daily cap are checked on every turn, including turns on a connection that is already open.
+**Manage → Upstream keys** adds, pauses, edits and removes accounts, including the last one. **Edit key** changes the account name or replaces its secret without changing its ID, client-key grants or usage history. An empty replacement keeps the saved secret. Requests rotate through active keys, and a client key can be limited to some of them. Upstream secrets are stored only in encrypted state and are never returned by the dashboard API. Custom providers have no subscription quotas or sign-in.
 
-**Manage → Upstream keys** adds, pauses and removes them. A connection always keeps at least one. Requests rotate through the active keys, and a client key can be limited to some of them. Upstream keys are stored only in the encrypted state and are never shown again. Custom providers have no quotas, sign-in or routing settings.
+**Advanced settings → SOCKS5 proxy** accepts `socks5://` or `socks5h://` URLs, optionally with username/password. An account's proxy overrides the connection's; clearing the account setting restores inheritance. Blank edit fields preserve saved settings. Discovery, HTTP and SSE use remote DNS through SOCKS; a failed proxy never silently falls back to a direct connection. This setting currently applies to custom providers, not native OAuth providers.
 
-Estimated cost uses OpenAI's published price when the model ID is a GPT model, including `openai/`-prefixed IDs. The service may charge something else. Other models are recorded as unpriced, and so is a request whose response reports no token usage. Chat Completions streams only report usage when the client sends `stream_options.include_usage`.
+Estimated cost uses OpenAI's published price when the model ID is a GPT model, including `openai/`-prefixed IDs, and OpenRouter's endpoint price for `gemini-3.8-flash`, including `google/`-prefixed IDs. The service may charge something else. Other models are recorded as unpriced, and so is a request whose response reports no token usage. Chat Completions streams only report usage when the client sends `stream_options.include_usage`.
 
 Activity lists a streamed response as an error when it fails or stops early, even though the client already received a 200. `custom upstream error` means the service reported a failure in the stream. `custom upstream interrupted` means the stream stopped before the service finished it. If the client disconnected first, the status is 499 and the error is `client closed request`. A response cut short by its output limit still counts as a success.
 
 ## Quotas
 
-**Manage** on a connection opens two tabs. **Accounts** lists its accounts and lets you pause, resume or archive each one. **Setup** shows the base URL and client configuration. **Refresh** reads quotas from each provider, and background reads run every two minutes. Quotas the provider does not report stay unknown. A failed read keeps the previous value with its timestamp. The dashboard reloads cached metadata every 30 seconds.
+**Manage** on a connection opens **Accounts** (or **Upstream keys**), **Setup** and **Usage** tabs. **Accounts** lists its accounts and lets you pause, resume or archive each one. **Setup** shows the connection-specific URL and client configuration. **Usage** charts the connection's tokens and API-equivalent cost with time presets and an arbitrary UTC date range. **Refresh** reads quotas from each native provider, and background reads run every two minutes. Quotas the provider does not report stay unknown. A failed read keeps the previous value with its timestamp. The dashboard reloads cached metadata every 30 seconds.
 
 Account rows show plan multipliers and any status other than healthy. Paused and signed-out accounts stay listed but are left out of pool projections, since no requests are routed to them.
 
@@ -66,15 +66,21 @@ Claude lists resets only for its own CLI, and can require a recent version. Acco
 
 **API keys → Add key** creates a shared key (`sk-af-...`) or registers an existing device key value. Select its providers, accounts and models. Nothing is inherited from another service. Key values are shown once and stored as SHA-256 hashes.
 
-Selecting a key opens its **Usage** tab, with the same token and cost graphs as the Usage page limited to that key. Its **Settings** tab holds the editor. You can change the name, providers, accounts, models, daily request cap, request size limit and expiry. The key value and usage history stay the same, and changes apply to the next request or WebSocket turn.
+Selecting a key opens **Usage** with inline token and cost charts. Hover or focus the amount for a breakdown of recorded and reserved usage. Its **Settings** tab holds the editor. You can change the name, providers, accounts, models, daily request cap, request size limit and expiry. The key value and usage history stay the same, and changes apply to the next request or WebSocket turn.
 
-**Request size limit (MiB)** takes a whole number from 1 to 1024. Empty uses the 50 MiB default. The body has to fit both as sent and after decompression. A larger request gets a 413 before it reaches the provider, and does not count against the daily cap. Requests are held in memory, so give the server memory to match a high limit. A reverse proxy or the provider can still accept less. The API field is `maxRequestBodyMiB`: leave it out of a patch to keep the saved value, or send `null` for the default.
+The **Setup** tab shows this key's own permanent `base_url`, `/keys/<key-id>/v1`, and its native-client root URL. Switching permitted connections or upstream accounts does not change it. Only this key's secret can authenticate at that address. The model list merges the permitted connections. See [Client API](client-api.md#per-key-base-url) for routing and current continuation/WebSocket limitations.
 
-**Custom routing** under a provider replaces the routing from **Settings** for this key, for example a priority order of a main account followed by backups. See [Routing](routing.md).
+**Request size limit (MiB)** accepts a whole number from 1 to 1024, below or above the default. Leave it empty to inherit the server default of 50 MiB. Both compressed and decoded request bodies must fit. Oversized requests return 413 before dispatch and do not consume the key's daily request allowance. This setting cannot increase a reverse proxy's or upstream service's limit. The API field is `maxRequestBodyMiB`; omit it in a patch to preserve the saved value, or send `null` to restore the default.
+
+**Custom routing** on a provider grant replaces the routing from **Settings** for this key, for example a priority order of a main account followed by backups. On the key's own base URL, a provider grant's routing also limits the accounts considered during native model discovery. See [Routing](routing.md).
 
 Model access uses the same provider catalog as native model discovery. **All models** allows every model, including future ones. Turn it off to pick models from the searchable list.
 
-Daily caps count every authenticated provider request, including model discovery and failed attempts, and reset at midnight UTC.
+Daily caps reserve authorized model-bearing POST requests and WebSocket turns, including attempts that fail after authorization, and reset at midnight UTC. Discovery, authentication failures and invalid/oversized bodies do not consume allowance. The same cap applies across the key's own URL and all direct connection URLs.
+
+**Daily, weekly and monthly token and API-equivalent cost limits** add independent budgets. Empty removes a budget; zero prevents spending. The Usage tab shows the current UTC periods, spent and reserved amounts, and unresolved reservations. Both URL types share the same budgets. Limits enabled later include available usage already recorded this period, and deleting Activity does not reset spending. Historical backfill is limited to the available per-key daily aggregates.
+
+Strict mode reserves usage for self-contained text over HTTP, SSE and supported Responses WebSockets, with a maximum output of 8,192 tokens or a lower requested cap. **Account for actual usage** checks recorded usage before dispatch instead; concurrent or final requests can exceed the limit. Reconnect open sockets after changing modes. Estimated cost uses the upper bound of the existing API-equivalent estimate, not a provider invoice. Missing usage keeps an unresolved reservation after interruption or restart. Under **Unresolved usage**, **Settle usage** records verified amounts for the unresolved portion and a reason, releases the reservation and retains an audit record. Known usage stays charged. This final decision takes precedence over later callbacks for that request. See [budget behavior and errors](client-api.md#token-and-cost-budgets).
 
 ### Subscription only
 
@@ -107,7 +113,3 @@ Claude resets use Claude's own endpoints through `api-call`, so a hub client can
 
 - `GET https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1` returns usage with the `cedar_ember` reset listing. A bearer that may not redeem gets usage without it.
 - `POST https://api.anthropic.com/api/organizations/{organization}/reset_rate_limits` with `{"program":"cedar_ember","grant_id":"…","request_id":"…"}` redeems the chosen grant and answers `{"result":"reset"}`, `already_used`, `not_limited` or `ineligible`. Any organization value works, because the funnel uses the account's own. Repeating a `request_id` returns the first answer without redeeming again.
-
-## SOCKS5 for custom providers
-
-Set a `socks5://` or `socks5h://` URL with a host and port under Advanced settings. An upstream key can override its connection's proxy. Leave the password field blank to keep the saved value, or explicitly clear it to restore inheritance. The dashboard returns an address without credentials. Discovery, HTTP, SSE and new Responses WebSocket connections use the configured proxy; a failed proxy does not fall back to direct access. Reconnect open sockets after changing settings. Native OAuth connections are outside this change.

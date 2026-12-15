@@ -13,7 +13,7 @@ It runs as one Go service. The backend embeds [CLIProxyAPI v8.1.21](https://gith
 - **Quota tracking.** Each account shows its 5-hour, weekly and model-specific windows with reset times, refreshed every two minutes. Banked Codex and Claude resets can be redeemed manually or automatically before they expire.
 - **Eight routing strategies** per provider, with sticky sessions and a preference for accounts whose window resets soonest. The default is capacity weighted. See [routing](docs/routing.md).
 - **Scoped API keys.** Limit a key to providers, accounts and models, set a daily request cap or expiry, and edit any of it later without changing the key value. Codex keys can be restricted to subscription allowance only. Archived keys keep their history and can be restored.
-- **Usage and cost.** Token graphs and estimated API-equivalent cost from public OpenAI and Claude price tables, per day, per provider and per key.
+- **Usage and cost.** Token graphs and estimated API-equivalent cost from public OpenAI and Claude price tables and optional OpenRouter Gemini prices (`OPENROUTER_PRICES=1`), per day, per provider and per key.
 - **Activity log.** Searchable request history with account, key, model, transport, latency, time to first token, output speed, tokens and cost. Prompts and responses are not stored.
 - **Native transports.** Codex Responses over HTTP, SSE and WebSockets, Claude Messages over HTTP and SSE, with gzip and zstd compression.
 - **Encrypted state.** Credentials, keys and settings live in one AES-256-GCM encrypted file.
@@ -64,14 +64,14 @@ The service reads `.env` on startup and logs where the dashboard key is stored, 
 1. Open the dashboard and enter the dashboard key.
 2. Go to **Connections** and choose **Add account** on the Codex or Claude card.
 3. Pick an account source: **OAuth** opens the provider sign-in, **Auth token** takes a pasted token, **JSON file** imports a credential file. If OAuth ends on an unreachable localhost page, paste that full callback URL into the dialog.
-4. For an OpenAI-compatible service, choose **Add custom provider** and enter its base URL and the key it issued you. The model list is read from the service.
+4. For an OpenAI-compatible service, choose **Add custom provider** and enter its base URL. Add upstream keys afterward as separate accounts under **Manage → Upstream keys**; the first account attempts model discovery.
 5. Go to **API keys**, choose **Add key**, select the connections and models it may use, and copy the key. Key values are shown once.
 
 Repeat step 2 for every account you want in the pool. Imports apply immediately without a restart. [Accounts and keys](docs/accounts-and-keys.md) covers each source and every key option.
 
 ## Connect a client
 
-**Manage → Setup** on each connection shows the exact base URL and a ready-to-copy snippet for your host. Keep the client key in an environment variable on each device:
+**API keys → select a key → Setup** shows its own stable base URL, `/keys/<key-id>/v1`, combining its permitted connections. Connection-specific URLs and snippets remain under **Manage → Setup**. See [Client API](docs/client-api.md) for native paths and current stateful/WebSocket limitations. Keep the client key in an environment variable on each device:
 
 ```sh
 export AI_FUNNEL_KEY='sk-af-...'
@@ -155,8 +155,11 @@ Screenshots use anonymized data. Account emails are blurred by the dashboard's d
 - [Client API](docs/client-api.md): base URLs, transports, compression and request policy.
 - [Deployment](docs/deployment.md): storage, backups, Coolify, Tailscale Serve and public HTTPS.
 - [Verification](docs/verification.md): what has been tested, including live client runs.
+- [Plan: key base URLs, routing and usage limits](docs/plans/key-base-url-routing-and-limits.md): implementation status for per-key endpoints, merged model discovery, connector balancing and the remaining daily/monthly budget work.
 
 ## Development
+
+Repeatable SSH checks for discovery, inference and custom upstreams: [diagnostic scripts](scripts/diagnostics/README.md).
 
 ```sh
 pnpm dev          # builds the UI, runs the Go backend against DATA_DIR
