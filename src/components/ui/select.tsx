@@ -100,7 +100,7 @@ function SelectContent({
         >
           <SelectScrollUpButton />
           {/* The list scrolls, not the popup, so the blurred backdrop stays put. */}
-          <SelectPrimitive.List className="min-h-0 overflow-x-hidden overflow-y-auto">
+          <SelectPrimitive.List className="funnel-scrollbar min-h-0 overflow-x-hidden overflow-y-auto">
             {children}
           </SelectPrimitive.List>
           <SelectScrollDownButton />
