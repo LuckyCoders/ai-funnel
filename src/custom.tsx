@@ -178,7 +178,7 @@ export function CustomConnections({
                   className={cn("min-w-0", !c.enabled && "opacity-50")}
                 >
                   <span className="flex items-center gap-3">
-                    <ProviderIcon provider="custom" />
+                    <ProviderIcon provider="custom" iconUrl={c.iconUrl} />
                     <span className="min-w-0 wrap-anywhere">
                       <PrivateText>{c.name}</PrivateText>
                     </span>
@@ -299,7 +299,7 @@ export function CustomUsageOverview({
           <CardHeader>
             <CardTitle>
               <span className="flex min-w-0 items-center gap-2">
-                <ProviderIcon provider="custom" small />
+                <ProviderIcon provider="custom" iconUrl={c.iconUrl} small />
                 <span className="min-w-0 wrap-anywhere">
                   <PrivateText>{c.name}</PrivateText>
                 </span>
@@ -381,6 +381,8 @@ function CustomConnectionForm({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [iconBusy, setIconBusy] = useState(false);
+  const [refreshedIconUrl, setRefreshedIconUrl] = useState<string>();
   const [wireApi, setWireApi] = useState(c?.wireApi ?? "responses");
   const [streaming, setStreaming] = useState(c?.supportsStreaming ?? true);
   const [nonStreaming, setNonStreaming] = useState(
@@ -463,6 +465,37 @@ function CustomConnectionForm({
             "Name",
             { defaultValue: c?.name, maxLength: 80 },
             c ? undefined : "Optional. Defaults to the host name.",
+          )}
+          {c && (
+            <Field>
+              <FieldLabel>Connection icon</FieldLabel>
+              <div className="flex items-center gap-3">
+                <ProviderIcon
+                  provider="custom"
+                  iconUrl={refreshedIconUrl ?? c.iconUrl}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={iconBusy || busy}
+                  onClick={() => {
+                    setIconBusy(true);
+                    setError("");
+                    void api(`/connections/${c.id}/icon`, "POST")
+                      .then(() => {
+                        setRefreshedIconUrl(
+                          `/api/connections/${c.id}/icon?refresh=${crypto.randomUUID()}`,
+                        );
+                      })
+                      .then(onSaved)
+                      .catch((error: Error) => setError(error.message))
+                      .finally(() => setIconBusy(false));
+                  }}
+                >
+                  {iconBusy && <Spinner />}Refresh icon
+                </Button>
+              </div>
+            </Field>
           )}
           <Collapsible className="group/advanced flex flex-col gap-6">
             <CollapsibleTrigger className="-mx-2 flex items-center gap-2 self-start rounded-xl px-2 py-1 text-sm outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring">

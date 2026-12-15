@@ -47,11 +47,14 @@ type Key struct {
 	HasHubKey         bool       `json:"hasHubKey,omitempty"`
 }
 type Connection struct {
-	ID        string    `json:"id"`
-	Provider  string    `json:"provider"`
-	Name      string    `json:"name"`
-	Enabled   bool      `json:"enabled"`
-	CreatedAt time.Time `json:"createdAt"`
+	IconData      []byte     `json:"iconData,omitempty"`
+	IconVersion   string     `json:"iconVersion,omitempty"`
+	IconCheckedAt *time.Time `json:"iconCheckedAt,omitempty"`
+	ID            string     `json:"id"`
+	Provider      string     `json:"provider"`
+	Name          string     `json:"name"`
+	Enabled       bool       `json:"enabled"`
+	CreatedAt     time.Time  `json:"createdAt"`
 	// The rest is set only on custom connections; see custom.go.
 	BaseURL string   `json:"baseUrl,omitempty"`
 	WireAPI string   `json:"wireApi,omitempty"`

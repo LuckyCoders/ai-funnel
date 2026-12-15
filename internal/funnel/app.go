@@ -357,6 +357,27 @@ func (a *App) dashboard(c *gin.Context) {
 			fail(c, 404, "Connection not found.")
 			return
 		}
+		if len(parts) == 3 && parts[2] == "icon" && conn.isCustom() {
+			if m == "GET" {
+				if len(conn.IconData) == 0 {
+					c.Status(404)
+					return
+				}
+				c.Header("Cache-Control", "private, max-age=86400")
+				c.Header("X-Content-Type-Options", "nosniff")
+				c.Data(200, "image/png", conn.IconData)
+				return
+			}
+			if m == "POST" {
+				err := a.refreshConnectionIcon(conn.ID)
+				if err != nil {
+					fail(c, 502, "Could not find a suitable icon. The previous icon is kept.")
+					return
+				}
+				c.JSON(200, gin.H{"updated": true})
+				return
+			}
+		}
 		if conn.isCustom() && a.customRoute(c, conn, parts[2:], m) {
 			return
 		}

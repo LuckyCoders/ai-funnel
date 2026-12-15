@@ -107,3 +107,7 @@ Claude resets use Claude's own endpoints through `api-call`, so a hub client can
 
 - `GET https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1` returns usage with the `cedar_ember` reset listing. A bearer that may not redeem gets usage without it.
 - `POST https://api.anthropic.com/api/organizations/{organization}/reset_rate_limits` with `{"program":"cedar_ember","grant_id":"…","request_id":"…"}` redeems the chosen grant and answers `{"result":"reset"}`, `already_used`, `not_limited` or `ineligible`. Any organization value works, because the funnel uses the account's own. Repeating a `request_id` returns the first answer without redeeming again.
+
+## Custom connection icons
+
+Use **Refresh icon** in the connection editor to look up an icon over HTTPS. This is an explicit server-side request to public sites, not an inference request. It does not send your API key, and it does not use a third-party favicon service. The dashboard serves a cached PNG. A failed refresh keeps the previous image.
