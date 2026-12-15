@@ -1813,6 +1813,15 @@ test("usage lists each custom provider and its upstream keys", async ({
   await page.goto("/usage");
   // The same upstream key ID in two connections keeps separate totals.
   const remote = page.getByRole("region", { name: "Remote funnel usage" });
+  const container = remote.locator('[data-slot="table-container"]');
+  await expect(container).toBeVisible();
+  await expect
+    .poll(() =>
+      container.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      ),
+    )
+    .toBeLessThanOrEqual(1);
   const row = (region: typeof remote, name: string) =>
     region.getByRole("row").filter({ hasText: name });
   await expect(row(remote, "Primary upstream key")).toContainText(

@@ -295,7 +295,13 @@ export function CustomUsageOverview({
   return (
     <div className="flex min-w-0 flex-col gap-5">
       {connections.map((c) => (
-        <Card key={c.id} size="sm" role="region" aria-label={`${c.name} usage`}>
+        <Card
+          key={c.id}
+          size="sm"
+          role="region"
+          aria-label={`${c.name} usage`}
+          className="min-w-0"
+        >
           <CardHeader>
             <CardTitle>
               <span className="flex min-w-0 items-center gap-2">
@@ -313,11 +319,18 @@ export function CustomUsageOverview({
           </CardHeader>
           <CardContent className="min-w-0">
             <div className="min-w-0 overflow-hidden rounded-xl border">
-              <Table aria-label={`${c.name} upstream keys`}>
+              <Table
+                aria-label={`${c.name} upstream keys`}
+                className="table-fixed"
+              >
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Upstream key</TableHead>
-                    <TableHead className="text-right">Estimated cost</TableHead>
+                    <TableHead className="whitespace-normal wrap-anywhere">
+                      Upstream key
+                    </TableHead>
+                    <TableHead className="w-32 text-right whitespace-normal wrap-anywhere">
+                      Estimated cost
+                    </TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -329,7 +342,7 @@ export function CustomUsageOverview({
                     const unpriced = totals?.unpriced ?? 0;
                     return (
                       <TableRow key={account.id}>
-                        <TableCell className="w-full whitespace-normal wrap-anywhere">
+                        <TableCell className="whitespace-normal wrap-anywhere">
                           <div className="flex flex-col gap-1">
                             <span className="flex flex-wrap items-center gap-2">
                               <PrivateText>{account.name}</PrivateText>
@@ -344,7 +357,7 @@ export function CustomUsageOverview({
                             </span>
                           </div>
                         </TableCell>
-                        <TableCell className="text-right tabular-nums">
+                        <TableCell className="text-right whitespace-normal wrap-anywhere tabular-nums">
                           <div className="flex flex-col gap-1">
                             <span>{usageCostLabel(totals)}</span>
                             {unpriced > 0 && unpriced < requests && (
