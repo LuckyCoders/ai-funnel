@@ -38,7 +38,7 @@ func main() {
 		log.Fatal(e)
 	}
 	defer lock.Close()
-	if e = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+	if e = lockStateFile(lock); e != nil {
 		log.Fatal("Another service is using this data directory")
 	}
 	store, e := funnel.NewStore(dir, os.Getenv("ADMIN_TOKEN"))
