@@ -3,17 +3,35 @@ package funnel
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 )
 
-// Store only the numeric fallback. It consumes no quota until a WS turn
-// finishes without a complete receipt. History also covers incremental frames
-// where the wire size excludes previous_response_id context.
-func (a *KeyBudgetAdmission) estimateWS(d *diskState, provider, model string, body []byte) {
+func (a *KeyBudgetAdmission) recoverEstimate(d *diskState, id string) {
+	if strings.HasPrefix(id, "actualws-") {
+		a.estimateTurn(d, "", "", nil, true)
+		return
+	}
+	for index := len(d.Requests) - 1; index >= 0; index-- {
+		request := d.Requests[index]
+		if request.KeyID != a.KeyID || (request.ID != id && request.ParentID != id) {
+			continue
+		}
+		if (request.Transport == "HTTP" || request.Transport == "SSE") && request.Provider != "" && request.Model != "" {
+			a.estimateTurn(d, request.Provider, request.Model, nil, false)
+		}
+		return
+	}
+}
+
+func (a *KeyBudgetAdmission) estimateTurn(d *diskState, provider, model string, body []byte, ws bool) {
 	var totals, costs []int64
 	for i := len(d.Requests) - 1; i >= 0 && len(totals) < 20; i-- {
 		r := d.Requests[i]
-		if r.KeyID != a.KeyID || r.Transport != "WS" || r.At.After(a.At) || a.At.Sub(r.At) > 72*time.Hour || !confirmedUsage(r) || r.UsageMissing || r.Tokens.Total <= 0 {
+		if ws && r.Transport != "WS" || !ws && r.Transport != "HTTP" && r.Transport != "SSE" {
+			continue
+		}
+		if r.KeyID != a.KeyID || r.At.After(a.At) || a.At.Sub(r.At) > 72*time.Hour || !confirmedUsage(r) || r.UsageMissing || r.Tokens.Total <= 0 {
 			continue
 		}
 		if body == nil && model == "" {
@@ -34,10 +52,10 @@ func (a *KeyBudgetAdmission) estimateWS(d *diskState, provider, model string, bo
 		slices.Sort(v)
 		return v[(9*len(v)-1)/10]
 	}
-	a.WSEstimateTokens, a.WSEstimateMicros = p90(totals), p90(costs)
+	a.EstimateTokens, a.EstimateMicros = p90(totals), p90(costs)
 	if body == nil {
 		return
-	} // Legacy turns have no stored frame.
+	}
 	var hints struct {
 		Tier      string `json:"service_tier"`
 		MaxOutput int64  `json:"max_output_tokens"`
@@ -49,12 +67,12 @@ func (a *KeyBudgetAdmission) estimateWS(d *diskState, provider, model string, bo
 	}
 	input := (int64(len(body)) + 2) / 3
 	t := Tokens{Input: input, Output: output, Total: input + output}
-	a.WSEstimateTokens = max(a.WSEstimateTokens, t.Total)
+	a.EstimateTokens = max(a.EstimateTokens, t.Total)
 	price := estimateCost(provider, model, hints.Tier, t, a.At)
 	if !price.Priced {
 		price = estimateCost(provider, model, "", t, a.At)
 	}
 	if price.Priced {
-		a.WSEstimateMicros = max(a.WSEstimateMicros, usdMicrosCeil(price.Max))
+		a.EstimateMicros = max(a.EstimateMicros, usdMicrosCeil(price.Max))
 	}
 }

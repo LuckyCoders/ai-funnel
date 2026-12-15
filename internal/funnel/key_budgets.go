@@ -215,8 +215,8 @@ func reserveTurnBudget(store *Store, keyID, reservationID, provider, model, path
 				}
 			}
 			admission := ensureBudgetAdmission(d, reservationID, keyID, now())
-			if ws && current.BudgetMode == "actual" {
-				admission.estimateWS(d, provider, model, body)
+			if current.BudgetMode == "actual" {
+				admission.estimateTurn(d, provider, model, body, ws)
 			}
 			// Persist uncertainty before dispatch without an extra full-state
 			// write. Known pre-dispatch failures explicitly cancel it.
@@ -410,7 +410,7 @@ func recordKeyBudget(d *diskState, r RequestLog) {
 			d.KeyBudgetReservations = map[string]KeyBudgetReservation{}
 		}
 		d.KeyBudgetReservations[id] = KeyBudgetReservation{KeyID: r.KeyID, At: admission.At, Day: admission.At.Format(time.DateOnly), Month: admission.At.Format("2006-01"), TrackTokens: !receipt.TokensKnown, TrackCost: !receipt.CostKnown, Unknown: true, UnboundedTokens: !receipt.TokensKnown, UnboundedCost: !receipt.CostKnown}
-		if admission.Done && admission.WSEstimateTokens > 0 {
+		if admission.Done && admission.EstimateTokens > 0 {
 			reconcileBudgetReservation(d, id)
 		}
 	}
@@ -474,17 +474,16 @@ func reconcileBudgetReservation(d *diskState, id string) {
 	}
 	pending.Unknown = admission.Done || unknownTokens || unknownCost
 	if admission.Done && !admission.Settled {
-		// Recover native WS turns admitted before estimates were persisted.
-		if admission.WSEstimateTokens == 0 && strings.HasPrefix(id, "actualws-") && admission.Dispatched && admission.AttemptTokens == 0 && d.Keys[admission.KeyID].BudgetMode == "actual" && (pending.UnboundedTokens || pending.UnboundedCost) {
-			admission.estimateWS(d, "", "", nil)
+		if admission.EstimateTokens == 0 && admission.Dispatched && admission.AttemptTokens == 0 && d.Keys[admission.KeyID].BudgetMode == "actual" && (pending.UnboundedTokens || pending.UnboundedCost) {
+			admission.recoverEstimate(d, id)
 			d.KeyBudgetAdmissions[id] = admission
 		}
-		if admission.WSEstimateTokens > 0 {
+		if admission.EstimateTokens > 0 {
 			absent := max(0, max(1, admission.ExpectedAttempts)-callbacks)
-			pending.Tokens = int64(tokenGaps+absent) * admission.WSEstimateTokens
+			pending.Tokens = int64(tokenGaps+absent) * admission.EstimateTokens
 			pending.TrackTokens, pending.UnboundedTokens = pending.Tokens > 0, false
-			if admission.WSEstimateMicros > 0 {
-				pending.CostMicros = int64(costGaps+absent) * admission.WSEstimateMicros
+			if admission.EstimateMicros > 0 {
+				pending.CostMicros = int64(costGaps+absent) * admission.EstimateMicros
 				pending.TrackCost, pending.UnboundedCost = pending.CostMicros > 0, false
 			}
 		}

@@ -136,8 +136,8 @@ type KeyBudgetRecord struct {
 }
 
 type KeyBudgetAdmission struct {
-	WSEstimateTokens  int64     `json:"wsEstimateTokens,omitempty"`
-	WSEstimateMicros  int64     `json:"wsEstimateMicros,omitempty"`
+	EstimateTokens    int64     `json:"wsEstimateTokens,omitempty"`
+	EstimateMicros    int64     `json:"wsEstimateMicros,omitempty"`
 	KeyID             string    `json:"keyId"`
 	At                time.Time `json:"at"`
 	Done              bool      `json:"done"`

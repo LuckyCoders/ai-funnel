@@ -38,7 +38,7 @@ func TestActualHTTPContinuationKeepsLimitsAndModeValidation(t *testing.T) {
 	}
 }
 
-func TestActualBudgetAdmitsUntilRecordedLimitAndPreservesUnknown(t *testing.T) {
+func TestActualBudgetAdmitsUntilRecordedLimitAndEstimatesMissingHTTP(t *testing.T) {
 	store, err := NewStore(t.TempDir(), "actual-budget-admin")
 	if err != nil {
 		t.Fatal(err)
@@ -72,11 +72,12 @@ func TestActualBudgetAdmitsUntilRecordedLimitAndPreservesUnknown(t *testing.T) {
 	if err := store.change(func(d *diskState) error { finishKeyBudget(d, "b"); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if len(unresolvedBudgetLimits(store.read(), store.read().Keys["k"], now())) != 1 {
-		t.Fatal("missing usage silently cleared")
+	hold := store.read().KeyBudgetReservations["b"]
+	if hold.Tokens <= 0 || hold.CostMicros <= 0 || hold.UnboundedTokens || hold.UnboundedCost || !hold.Unknown {
+		t.Fatal("missing HTTP usage must keep an estimate", hold)
 	}
 	restored, err := NewStore(store.dir, store.Admin)
-	if err != nil || restored.read().Keys["k"].BudgetMode != "actual" {
+	if err != nil || restored.read().Keys["k"].BudgetMode != "actual" || restored.read().KeyBudgetReservations["b"] != hold {
 		t.Fatal("mode did not persist", err)
 	}
 }
@@ -269,5 +270,41 @@ func TestWSHoldLegacyMigration(t *testing.T) {
 	}
 	if d.migrateBudgetAdmissions() {
 		t.Fatal("migration not idempotent")
+	}
+}
+
+func TestActualHTTPRecoveryAndLateReceipt(t *testing.T) {
+	at := now()
+	limit := 200.0
+	key := Key{ID: "key", BudgetMode: "actual", WeeklyCostLimitUSD: &limit}
+	for _, transport := range []string{"HTTP", "SSE"} {
+		state := diskState{Keys: map[string]Key{key.ID: key}}
+		previous := RequestLog{At: at.Add(-time.Minute), KeyID: key.ID, Provider: "codex", Model: "model", Transport: "SSE", Status: 200, Tokens: &Tokens{Total: 500}, Cost: &Cost{Priced: true, Max: 0.25}}
+		other := previous
+		other.Model, other.Cost = "other", &Cost{Priced: true, Max: 999}
+		failed := RequestLog{At: at.Add(time.Second), ID: "missing", KeyID: key.ID, Provider: "codex", Model: "model", Transport: transport, Status: 200}
+		state.Requests = []RequestLog{previous, other}
+		admission := ensureBudgetAdmission(&state, failed.ID, key.ID, at)
+		admission.Dispatched = true
+		state.KeyBudgetAdmissions[failed.ID] = admission
+		finishKeyBudget(&state, failed.ID)
+		if !state.KeyBudgetReservations[failed.ID].UnboundedCost {
+			t.Fatal("missing identity must not borrow another model's history")
+		}
+		state.Requests = append(state.Requests, failed)
+		if !state.migrateBudgetAdmissions() {
+			t.Fatal("migration did not recover the old hold")
+		}
+		hold := state.KeyBudgetReservations[failed.ID]
+		if hold.CostMicros != 250000 || hold.Tokens != 500 || hold.UnboundedCost || hold.UnboundedTokens || actualBudgetCheck(state, key, at) != nil || state.migrateBudgetAdmissions() {
+			t.Fatal(transport, hold)
+		}
+		failed.Tokens, failed.Cost = &Tokens{Total: 17}, &Cost{Priced: true, Max: 0.02}
+		recordKeyBudget(&state, failed)
+		recordKeyBudget(&state, failed)
+		used, reserved, _ := weeklyBudgetUsage(state, key.ID, at)
+		if used.Tokens != 17 || used.CostMicros != 20000 || reserved != (KeyBudgetUsage{}) || len(state.KeyBudgetReservations) != 0 {
+			t.Fatal(used, reserved)
+		}
 	}
 }
