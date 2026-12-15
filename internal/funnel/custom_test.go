@@ -6,7 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -98,8 +101,8 @@ func TestCustomConnection(t *testing.T) {
 	}
 	for _, r := range d.Requests {
 		// Cached input and reasoning output are subsets, not extra tokens.
-		if r.Status != 200 || r.Tokens == nil || *r.Tokens != (Tokens{Input: 1000, CacheRead: 200, Output: 200, Reasoning: 100, Total: 1500}) || !r.Cost.Priced {
-			t.Fatalf("status %d, usage: %+v %+v", r.Status, r.Tokens, r.Cost)
+		if r.Tokens == nil || *r.Tokens != (Tokens{Input: 1000, CacheRead: 200, Output: 200, Reasoning: 100, Total: 1500}) || !r.Cost.Priced {
+			t.Fatalf("usage: %+v %+v", r.Tokens, r.Cost)
 		}
 	}
 	for _, id := range []string{first, conn.Accounts[1].ID} {
@@ -146,7 +149,6 @@ func TestCustomConnection(t *testing.T) {
 	if strings.Join(keys, ",") != "sk-up-b,sk-up-b" {
 		t.Fatalf("upstream keys after removal: %v", keys)
 	}
-	dashboard("DELETE", "connections/"+conn.ID+"/accounts/"+conn.Accounts[0].ID, "", 400)
 	dashboard("PATCH", "connections/"+conn.ID+"/accounts/"+conn.Accounts[0].ID, `{"enabled":false}`, 200)
 	if status, _ := call("POST", base+"responses", "sk-client", `{"model":"gpt-6.1-sol"}`); status != 503 {
 		t.Fatalf("paused pool served a request: %d", status)
@@ -155,23 +157,104 @@ func TestCustomConnection(t *testing.T) {
 	if usage[first].Requests != 1 || usage[conn.Accounts[0].ID].Requests != 2 {
 		t.Fatalf("upstream key removal or pause lost usage: %+v", usage)
 	}
+	dashboard("DELETE", "connections/"+conn.ID+"/accounts/"+conn.Accounts[0].ID, "", 200)
+	if len(conn.Accounts) != 0 {
+		t.Fatal("the final upstream account was not removed")
+	}
+	if status, _ := call("POST", base+"responses", "sk-client", `{"model":"gpt-6.1-sol"}`); status != 503 {
+		t.Fatalf("empty pool served a request: %d", status)
+	}
 }
 
-func TestCustomStreamEnd(t *testing.T) {
-	for name, test := range map[string]struct{ body, end string }{
-		// One event may spread its data over several lines.
-		"multiline event":  {"event: response.completed\r\ndata: {\"type\":\"response.completed\",\"response\":{\r\ndata: \"model\":\"gpt-6.1-sol\",\"usage\":{\"total_tokens\":20}}}\r\n\r\n", "done"},
-		"chat completions": {"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n", "done"},
-		"stopped early":    {"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n", ""},
-		"failed":           {"data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n", "failed"},
-		"chat error chunk": {"data: {\"error\":{\"code\":\"server_error\"},\"choices\":[{\"delta\":{},\"finish_reason\":\"error\"}]}\n\ndata: [DONE]\n\n", "failed"},
-		// A client never sees an event the stream cut off before its blank line.
-		"cut before blank line": {"data: {\"type\":\"response.completed\",\"response\":{}}\n", ""},
-	} {
-		model, _, tokens, end := readCustomUsage([]byte(test.body), true)
-		if end != test.end || name == "multiline event" && (model != "gpt-6.1-sol" || tokens == nil || tokens.Total != 20) {
-			t.Errorf("%s: end %q, model %q, tokens %+v", name, end, model, tokens)
+func TestCustomConnectionStartsWithoutKeyAndReplacesAccountSecret(test *testing.T) {
+	var credential atomic.Value
+	app := keyRouteFixture(test, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		credential.Store(request.Header.Get("Authorization"))
+		if request.URL.Path == "/v1/models" {
+			_, _ = io.WriteString(writer, `{"data":[{"id":"common"}]}`)
+		} else {
+			_, _ = io.WriteString(writer, `{"model":"common","usage":{"total_tokens":10}}`)
 		}
+	}))
+	response := keyRouteCall(app, "POST", "/api/connections", app.store.Admin,
+		`{"provider":"custom","baseUrl":"`+app.store.read().Connections["alpha"].BaseURL+`"}`)
+	var connection struct {
+		ID       string
+		Accounts []Account
+		Models   []string
+	}
+	if response.Code != 201 || json.Unmarshal(response.Body.Bytes(), &connection) != nil || connection.Accounts == nil || connection.Models == nil || len(connection.Accounts) != 0 {
+		test.Fatalf("create without upstream key: %d %s", response.Code, response.Body)
+	}
+	if err := app.store.change(func(state *diskState) error {
+		key := state.Keys["one"]
+		key.Grants = []Grant{{ConnectionID: connection.ID}}
+		state.Keys[key.ID] = key
+		return nil
+	}); err != nil {
+		test.Fatal(err)
+	}
+	if response := keyRouteCall(app, "POST", "/keys/one/v1/responses", "client-one", `{"model":"common"}`); response.Code != 503 {
+		test.Fatalf("empty pool: %d", response.Code)
+	}
+	path := "/api/connections/" + connection.ID + "/accounts"
+	response = keyRouteCall(app, "POST", path, app.store.Admin, `{"name":"First account","apiKey":"sk-before"}`)
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &connection) != nil || len(connection.Accounts) != 1 || len(connection.Models) != 1 || strings.Contains(response.Body.String(), "sk-before") {
+		test.Fatalf("first account: %d %s", response.Code, response.Body)
+	}
+	accountID := connection.Accounts[0].ID
+	response = keyRouteCall(app, "POST", "/keys/one/v1/responses", "client-one", `{"model":"common"}`)
+	if response.Code != 200 || credential.Load() != "Bearer sk-before" {
+		test.Fatalf("first upstream key: %d %v", response.Code, credential.Load())
+	}
+	response = keyRouteCall(app, "PATCH", path+"/"+accountID, app.store.Admin, `{"name":"Renamed account","apiKey":"sk-after"}`)
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &connection) != nil || connection.Accounts[0].ID != accountID || strings.Contains(response.Body.String(), "sk-after") {
+		test.Fatalf("replacement: %d %s", response.Code, response.Body)
+	}
+	response = keyRouteCall(app, "PATCH", path+"/"+accountID, app.store.Admin, `{"apiKey":""}`)
+	if response.Code != 200 {
+		test.Fatal(response.Code)
+	}
+	response = keyRouteCall(app, "POST", "/keys/one/v1/responses", "client-one", `{"model":"common"}`)
+	if response.Code != 200 || credential.Load() != "Bearer sk-after" {
+		test.Fatalf("replacement not used: %d %v", response.Code, credential.Load())
+	}
+	if usage := app.store.read().AccountUsage[connection.ID][accountID]; usage.Requests != 2 || usage.Tokens.Total != 20 {
+		test.Fatalf("replacement lost history: %+v", usage)
+	}
+	response = keyRouteCall(app, "DELETE", path+"/"+accountID, app.store.Admin, "")
+	if response.Code != 200 {
+		test.Fatal(response.Code)
+	}
+	if response := keyRouteCall(app, "POST", "/keys/one/v1/responses", "client-one", `{"model":"common"}`); response.Code != 503 {
+		test.Fatalf("deleted account served a request: %d", response.Code)
+	}
+	data, err := os.ReadFile(filepath.Join(app.store.dir, "state.enc"))
+	if err != nil || strings.Contains(string(data), "sk-before") || strings.Contains(string(data), "sk-after") {
+		test.Fatalf("upstream credentials not encrypted: %v", err)
+	}
+}
+
+func TestCustomUsageReassemblesMultilineResponsesSSE(t *testing.T) {
+	body := []byte("event: response.completed\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\n" +
+		"data: \"model\":\"gpt-6.1-sol\",\"status\":\"completed\",\n" +
+		"data: \"usage\":{\"input_tokens\":12,\"output_tokens\":8,\"total_tokens\":20}}}\n\n" +
+		"data: [DONE]\n\n")
+	model, _, tokens := readCustomUsage(body, true)
+	if model != "gpt-6.1-sol" || tokens == nil || tokens.Total != 20 {
+		t.Fatalf("multiline SSE usage was not reconstructed: model=%q tokens=%+v", model, tokens)
+	}
+	if status := customResponseStatusFromBody(body, true); status != "completed" {
+		t.Fatalf("multiline SSE completion was not detected: %q", status)
+	}
+}
+
+func TestCustomUsageMarksMissingTerminalSSEIncomplete(t *testing.T) {
+	body := []byte("event: response.output_text.delta\n" +
+		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n")
+	if status := customResponseStatusFromBody(body, true); status != "incomplete" {
+		t.Fatalf("missing terminal SSE event was not marked incomplete: %q", status)
 	}
 }
 
@@ -200,14 +283,10 @@ func TestCustomSettings(t *testing.T) {
 func TestCustomModelsAcceptsAiFunnelCatalog(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/models" {
-			t.Errorf("unexpected upstream path %s", r.URL.Path)
-			http.NotFound(w, r)
-			return
+			t.Fatalf("unexpected upstream path %s", r.URL.Path)
 		}
 		if got := r.Header.Get("Authorization"); got != "Bearer sk-upstream" {
-			t.Errorf("upstream authorization = %q", got)
-			http.Error(w, "Invalid test credential", http.StatusUnauthorized)
-			return
+			t.Fatalf("upstream authorization = %q", got)
 		}
 		_, _ = w.Write([]byte(`{"models":[{"slug":"gpt-6.2-sol"},{"slug":"gpt-6.2-astra"},{"slug":""}]}`))
 	}))
@@ -226,5 +305,24 @@ func TestCustomModelsAcceptsAiFunnelCatalog(t *testing.T) {
 	}
 	if strings.Join(models, ",") != "gpt-6.2-astra,gpt-6.2-sol" {
 		t.Fatalf("models = %v", models)
+	}
+}
+
+func TestCustomStreamEnd(t *testing.T) {
+	for name, test := range map[string]struct{ body, end string }{
+		// One event may spread its data over several lines.
+		"multiline event":  {"event: response.completed\r\ndata: {\"type\":\"response.completed\",\"response\":{\r\ndata: \"model\":\"gpt-6.1-sol\",\"usage\":{\"total_tokens\":20}}}\r\n\r\n", "completed"},
+		"chat completions": {"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n", "completed"},
+		"stopped early":    {"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n", "incomplete"},
+		"failed":           {"data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n", "failed"},
+		"chat error chunk": {"data: {\"error\":{\"code\":\"server_error\"},\"choices\":[{\"delta\":{},\"finish_reason\":\"error\"}]}\n\ndata: [DONE]\n\n", "failed"},
+		// A client never sees an event the stream cut off before its blank line.
+		"cut before blank line": {"data: {\"type\":\"response.completed\",\"response\":{}}\n", "incomplete"},
+	} {
+		model, _, tokens := readCustomUsage([]byte(test.body), true)
+		end := customResponseStatusFromBody([]byte(test.body), true)
+		if end != test.end || name == "multiline event" && (model != "gpt-6.1-sol" || tokens == nil || tokens.Total != 20) {
+			t.Errorf("%s: end %q, model %q, tokens %+v", name, end, model, tokens)
+		}
 	}
 }

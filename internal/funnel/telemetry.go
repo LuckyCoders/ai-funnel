@@ -2,7 +2,6 @@ package funnel
 
 import (
 	"context"
-	"sort"
 	"strings"
 	"time"
 
@@ -40,36 +39,35 @@ type Cost struct {
 	Output     float64 `json:"output"`
 	Reasoning  float64 `json:"reasoning"`
 	Priced     bool    `json:"priced"`
-	// Estimate is a rough upper bound on the cost of a request whose upstream
-	// reported no usage. It stays apart from the reported cost above, so the
-	// request still counts as unpriced.
-	Estimate float64 `json:"estimate,omitempty"`
-	Model    string  `json:"model,omitempty"`
-	Tier     string  `json:"tier,omitempty"`
-	Note     string  `json:"note,omitempty"`
-	Version  string  `json:"version,omitempty"`
+	Estimated  bool    `json:"estimated,omitempty"`
+	Model      string  `json:"model,omitempty"`
+	Tier       string  `json:"tier,omitempty"`
+	Note       string  `json:"note,omitempty"`
+	Version    string  `json:"version,omitempty"`
 }
 type DailyUsage struct {
-	Day      string `json:"day"`
-	Hour     string `json:"hour,omitempty"`
-	Provider string `json:"provider"`
-	KeyID    string `json:"keyId,omitempty"`
+	Day          string `json:"day"`
+	Hour         string `json:"hour,omitempty"`
+	Provider     string `json:"provider"`
+	KeyID        string `json:"keyId,omitempty"`
+	ConnectionID string `json:"connectionId,omitempty"`
 	UsageTotals
 }
 
 // usageSeries is one day or hour aggregate, either provider-wide or per API
 // key. Per-key series feed a key's usage tab; provider-wide ones the Usage page.
 type usageSeries struct {
-	m      map[string]DailyUsage
-	hourly bool
-	perKey bool
+	m             map[string]DailyUsage
+	hourly        bool
+	perKey        bool
+	perConnection bool
 }
 
 func (d *diskState) usageSeries() []usageSeries {
-	return []usageSeries{{d.Daily, false, false}, {d.Hourly, true, false}, {d.KeyDaily, false, true}, {d.KeyHourly, true, true}}
+	return []usageSeries{{m: d.Daily}, {m: d.Hourly, hourly: true}, {m: d.KeyDaily, perKey: true}, {m: d.KeyHourly, hourly: true, perKey: true}, {m: d.ConnectionDaily, perConnection: true}, {m: d.ConnectionHourly, hourly: true, perConnection: true}}
 }
 
-func (s usageSeries) bucket(at time.Time, provider, keyID string) (string, DailyUsage) {
+func (s usageSeries) bucket(at time.Time, provider, keyID string, connectionID ...string) (string, DailyUsage) {
 	at = at.UTC()
 	v := DailyUsage{Day: at.Format("2006-01-02"), Provider: provider}
 	k := v.Day
@@ -82,25 +80,29 @@ func (s usageSeries) bucket(at time.Time, provider, keyID string) (string, Daily
 		v.KeyID = keyID
 		k += "|" + keyID
 	}
+	if s.perConnection && len(connectionID) > 0 {
+		v.ConnectionID = connectionID[0]
+		k += "|" + v.ConnectionID
+	}
 	return k, v
 }
 
 func (s usageSeries) add(r RequestLog) {
-	if r.Tokens == nil || r.Cost == nil || (s.perKey && r.KeyID == "") {
+	if r.Tokens == nil || r.Cost == nil || s.m == nil || (s.perKey && r.KeyID == "") || (s.perConnection && r.ConnectionID == "") {
 		return
 	}
-	k, v := s.bucket(r.At, r.Provider, r.KeyID)
+	k, v := s.bucket(r.At, r.Provider, r.KeyID, r.ConnectionID)
 	if old, ok := s.m[k]; ok {
 		v = old
 	}
-	v.add(*r.Tokens, *r.Cost)
+	v.addRequest(r)
 	s.m[k] = v
 }
 
 // Hours older than two days are dropped.
 func (d *diskState) pruneHourly() {
 	cutoff := now().AddDate(0, 0, -2).Format(time.RFC3339)
-	for _, m := range []map[string]DailyUsage{d.Hourly, d.KeyHourly} {
+	for _, m := range []map[string]DailyUsage{d.Hourly, d.KeyHourly, d.ConnectionHourly} {
 		for k, v := range m {
 			if v.Hour < cutoff {
 				delete(m, k)
@@ -110,13 +112,13 @@ func (d *diskState) pruneHourly() {
 }
 
 type UsageTotals struct {
-	Tokens   Tokens `json:"tokens"`
-	Cost     Cost   `json:"cost"`
-	Requests int    `json:"requests"`
-	Unpriced int    `json:"unpriced"`
-	// Estimated counts the unpriced requests that carry an estimate. Their
-	// estimates add up in Cost.Estimate.
-	Estimated int `json:"estimated,omitempty"`
+	Tokens            Tokens `json:"tokens"`
+	Cost              Cost   `json:"cost"`
+	Requests          int    `json:"requests"`
+	Unpriced          int    `json:"unpriced"`
+	EstimatedRequests int    `json:"estimatedRequests,omitempty"`
+	// Stored independently so filtering survives request-log eviction.
+	Confirmed *UsageTotals `json:"confirmed,omitempty"`
 }
 
 func (v *UsageTotals) add(tokens Tokens, cost Cost) {
@@ -125,9 +127,6 @@ func (v *UsageTotals) add(tokens Tokens, cost Cost) {
 	v.addCost(cost)
 	if !cost.Priced {
 		v.Unpriced++
-	}
-	if cost.Estimate > 0 {
-		v.Estimated++
 	}
 }
 
@@ -139,42 +138,10 @@ func (v *UsageTotals) addCost(cost Cost) {
 	v.Cost.CacheWrite += cost.CacheWrite
 	v.Cost.Output += cost.Output
 	v.Cost.Reasoning += cost.Reasoning
-	v.Cost.Estimate += cost.Estimate
-}
-
-// Listing models is answered from the catalog and costs nothing. It counts as
-// a request that was free, so it has a cost and is not unpriced.
-func modelDiscoveryUsage() (*Tokens, *Cost) {
-	return &Tokens{}, &Cost{Priced: true, Note: "Model discovery is free"}
-}
-
-const missingUsageNote = "The upstream reported no token usage"
-
-// estimateMissingUsage returns a rough upper bound on the cost of a custom
-// request whose upstream reported no token usage, or zero when there is too
-// little to go on. It is the 90th percentile among the 20 most recent priced
-// requests of the last 72 hours with the same client key, upstream key and
-// model, and it needs three of them. The request may have cost nothing, and
-// it may have cost more.
-func (d *diskState) estimateMissingUsage(r RequestLog) float64 {
-	if r.KeyID == "" || r.AccountID == "" || r.Model == "" {
-		return 0
+	if cost.Estimated {
+		v.Cost.Estimated = true
+		v.EstimatedRequests++
 	}
-	// The log is in the order requests finished, which is close enough to
-	// most recent first for a rough figure.
-	var costs []float64
-	for i := len(d.Requests) - 1; i >= 0 && len(costs) < 20; i-- {
-		peer := d.Requests[i]
-		if r.At.Sub(peer.At) <= 72*time.Hour && peer.KeyID == r.KeyID && peer.ConnectionID == r.ConnectionID && peer.AccountID == r.AccountID && peer.Model == r.Model &&
-			peer.Status < 400 && peer.Cost != nil && peer.Cost.Priced && peer.Cost.Max > 0 {
-			costs = append(costs, peer.Cost.Max)
-		}
-	}
-	if len(costs) < 3 {
-		return 0
-	}
-	sort.Float64s(costs)
-	return costs[(len(costs)*9+9)/10-1]
 }
 
 // reprice estimates retained requests that had no price when they completed,
@@ -184,33 +151,21 @@ func (d *diskState) estimateMissingUsage(r RequestLog) float64 {
 func (d *diskState) reprice() bool {
 	changed := false
 	for i, r := range d.Requests {
-		if r.Tokens == nil || r.Cost == nil || r.Cost.Priced {
+		if r.Tokens == nil || r.Cost == nil || r.Cost.Priced || missingCustomUsage(r) {
 			continue
 		}
-		cost := estimateCost(r.Provider, r.Cost.Model, r.Cost.Tier, *r.Tokens, r.At)
+		cost := estimateCostAt(r.Provider, r.Cost.Model, r.Cost.Tier, *r.Tokens, r.At)
 		if !cost.Priced {
 			continue
 		}
-		d.Requests[i].Cost = &cost
+		d.replaceUnpricedCost(i, cost)
 		changed = true
-		// Hours older than two days are already gone.
-		for _, s := range d.usageSeries() {
-			k, _ := s.bucket(r.At, r.Provider, r.KeyID)
-			if v, ok := s.m[k]; ok {
-				v.addCost(cost)
-				v.Unpriced--
-				s.m[k] = v
-			}
-		}
-		if v, ok := d.KeyUsage[r.KeyID]; ok {
-			v.addCost(cost)
-			v.Unpriced--
-			d.KeyUsage[r.KeyID] = v
-		}
-		if v, ok := d.AccountUsage[r.ConnectionID][r.AccountID]; ok {
-			v.addCost(cost)
-			v.Unpriced--
-			d.AccountUsage[r.ConnectionID][r.AccountID] = v
+	}
+	// Resolve measured usage first so it can supply reference samples.
+	for i, r := range d.Requests {
+		if cost := d.estimateMissingUsage(r); cost != nil {
+			d.replaceUnpricedCost(i, *cost)
+			changed = true
 		}
 	}
 	return changed
@@ -218,6 +173,13 @@ func (d *diskState) reprice() bool {
 
 // recordUsage adds a completed request to every usage aggregate.
 func (d *diskState) recordUsage(r RequestLog) {
+	recordKeyBudget(d, r)
+	if d.ConnectionTracking == nil {
+		d.ConnectionTracking = map[string]time.Time{}
+	}
+	if _, ok := d.ConnectionTracking[r.ConnectionID]; !ok && r.ConnectionID != "" {
+		d.ConnectionTracking[r.ConnectionID] = r.At
+	}
 	if d.TrackingAt == nil {
 		t := r.At
 		d.TrackingAt = &t
@@ -225,7 +187,7 @@ func (d *diskState) recordUsage(r RequestLog) {
 	for _, s := range d.usageSeries() {
 		s.add(r)
 	}
-	d.addKeyUsage(r.KeyID, *r.Tokens, *r.Cost)
+	d.addKeyUsage(r)
 	d.addAccountUsage(r)
 	d.pruneHourly()
 }
@@ -241,17 +203,17 @@ func (d *diskState) addAccountUsage(r RequestLog) {
 		d.AccountUsage[r.ConnectionID] = map[string]UsageTotals{}
 	}
 	v := d.AccountUsage[r.ConnectionID][r.AccountID]
-	v.add(*r.Tokens, *r.Cost)
+	v.addRequest(r)
 	d.AccountUsage[r.ConnectionID][r.AccountID] = v
 }
 
-func (d *diskState) addKeyUsage(keyID string, tokens Tokens, cost Cost) {
+func (d *diskState) addKeyUsage(r RequestLog) {
 	if d.KeyUsage == nil {
 		d.KeyUsage = map[string]UsageTotals{}
 	}
-	v := d.KeyUsage[keyID]
-	v.add(tokens, cost)
-	d.KeyUsage[keyID] = v
+	v := d.KeyUsage[r.KeyID]
+	v.addRequest(r)
+	d.KeyUsage[r.KeyID] = v
 }
 
 // Only opaque internal identifiers enter the SDK's usage identity, never the
@@ -265,6 +227,23 @@ func (a *App) HandleUsage(_ context.Context, r sdkusage.Record) {
 		return
 	}
 	keyID, connID, transport, parent := identity[1], identity[2], identity[3], identity[4]
+	// The persistent actual-mode socket keeps its SDK identity stable. Usage
+	// receipts retain their execution start time, including late callbacks and
+	// retries; bind them to the admission interval rather than the active turn.
+	if transport == "WS" && strings.HasPrefix(parent, "actualws-") {
+		prefix := parent + "-"
+		var latest time.Time
+		for id, admission := range a.store.read().KeyBudgetAdmissions {
+			if admission.KeyID == keyID && strings.HasPrefix(id, prefix) && !admission.At.After(r.RequestedAt) && admission.At.After(latest) {
+				parent, latest = id, admission.At
+			}
+		}
+		if latest.IsZero() {
+			// No matching admission: retain a separate unknown/known execution
+			// instead of charging a neighbouring turn.
+			parent = r.RequestID
+		}
+	}
 	detail := sdkusage.EnsureTokenBreakdownForProvider(r.Detail, r.Provider, r.ExecutorType)
 	b := detail.TokenBreakdown
 	tokens := Tokens{b.Input.UncachedTokens, b.Input.CacheReadTokens, b.Input.CacheWriteTokens, b.Output.NonReasoningTokens, b.Output.ReasoningTokens, b.UnclassifiedTokens, b.TotalTokens}
@@ -286,7 +265,7 @@ func (a *App) HandleUsage(_ context.Context, r sdkusage.Record) {
 	if tier == "" {
 		tier = r.ServiceTier
 	}
-	cost := estimateCost(r.Provider, model, tier, tokens, at)
+	cost := estimateCostAt(r.Provider, model, tier, tokens, at)
 	status := 200
 	if r.Failed {
 		status = r.Fail.StatusCode
@@ -299,6 +278,11 @@ func (a *App) HandleUsage(_ context.Context, r sdkusage.Record) {
 		id = token()[:24]
 	}
 	entry := RequestLog{ID: id, ParentID: parent, At: at, ConnectionID: connID, KeyID: keyID, Model: r.Model, Provider: r.Provider, AccountID: r.AuthID, Transport: transport, Status: status, DurationMs: r.Latency.Milliseconds(), TTFTMs: r.TTFT.Milliseconds(), Tokens: &tokens, Cost: &cost, ErrorCode: r.Fail.Code, Reasoning: r.ReasoningEffort}
+	if r.Failed && tokens.Total == 0 {
+		entry.UsageMissing = true
+		cost.Priced = false
+		cost.Note = "Failed upstream request reported no token usage"
+	}
 	if r.ExecutorType != "" {
 		entry.UpstreamTransport = "HTTP"
 		if strings.Contains(strings.ToLower(r.ExecutorType), "websocket") {
@@ -319,6 +303,7 @@ func (a *App) HandleUsage(_ context.Context, r sdkusage.Record) {
 		entry.KeyName = d.Keys[keyID].Name
 		for _, old := range d.Requests {
 			if old.ID == id {
+				recordKeyBudget(d, entry)
 				return nil
 			}
 		}
@@ -342,12 +327,13 @@ func (a *App) logRequest(entry RequestLog) {
 			entry.KeyName = d.Keys[entry.KeyID].Name
 		}
 		for _, old := range d.Requests {
-			if old.ParentID == entry.ID {
+			if old.ID == entry.ID || old.ParentID == entry.ID && old.Tokens != nil {
+				finishKeyBudget(d, entry.ID)
 				return nil
 			}
 		}
-		if entry.Cost != nil && entry.Cost.Note == missingUsageNote {
-			entry.Cost.Estimate = d.estimateMissingUsage(entry)
+		if cost := d.estimateMissingUsage(entry); cost != nil {
+			entry.Cost = cost
 		}
 		d.Requests = append(d.Requests, entry)
 		if len(d.Requests) > 10000 {
@@ -358,6 +344,11 @@ func (a *App) logRequest(entry RequestLog) {
 		if entry.Tokens != nil && entry.Cost != nil {
 			d.recordUsage(entry)
 		}
+		reservationID := entry.ParentID
+		if reservationID == "" {
+			reservationID = entry.ID
+		}
+		finishKeyBudget(d, reservationID)
 		for k := range d.Usage {
 			if len(k) >= 10 && k[:10] < now().Add(-32*24*time.Hour).Format("2006-01-02") {
 				delete(d.Usage, k)
@@ -365,4 +356,8 @@ func (a *App) logRequest(entry RequestLog) {
 		}
 		return nil
 	})
+}
+
+func modelDiscoveryUsage() (*Tokens, *Cost) {
+	return &Tokens{}, &Cost{Priced: true, Note: "Model discovery is free"}
 }

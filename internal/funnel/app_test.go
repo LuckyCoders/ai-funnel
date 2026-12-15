@@ -21,6 +21,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	core "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	sdkusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
 
 type loginTokens struct {
@@ -177,6 +178,17 @@ func TestEmbeddedService(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	capture := &captureExecutor{}
+	claudeCapture := &captureExecutor{provider: "claude"}
+	app.executorOverride = func(provider string, _ core.ProviderExecutor) core.ProviderExecutor {
+		switch provider {
+		case "codex":
+			return capture
+		case "claude":
+			return claudeCapture
+		}
+		return nil
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- svc.Run(ctx) }()
@@ -189,7 +201,9 @@ func TestEmbeddedService(t *testing.T) {
 		}
 	}()
 	root := fmt.Sprintf("http://127.0.0.1:%d", port)
-	client := &http.Client{Timeout: 5 * time.Second}
+	// Importing an account reads several management endpoints authenticated by
+	// bcrypt. Race instrumentation can push those checks past five seconds.
+	client := &http.Client{Timeout: 30 * time.Second}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		r, e := client.Get(root + "/healthz")
@@ -202,11 +216,6 @@ func TestEmbeddedService(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	// Wait for the SDK's post-start model registration before replacing its executor.
-	time.Sleep(250 * time.Millisecond)
-	capture := &captureExecutor{}
-	app.core.RegisterExecutor(capture)
-	app.core.RegisterExecutor(&captureExecutor{provider: "claude"})
 	request := func(method, path, token, body string) (int, []byte) {
 		t.Helper()
 		r, _ := http.NewRequest(method, root+path, strings.NewReader(body))
@@ -314,18 +323,25 @@ func TestEmbeddedService(t *testing.T) {
 	if status != 201 {
 		t.Fatalf("pool %d %s", status, b)
 	}
-	status, b = request("GET", "/api/state", admin, "")
-	if status != 200 || strings.Contains(string(b), "fixture-private-access-token") {
-		t.Fatalf("state leaked credentials: %d", status)
-	}
 	var state struct {
 		Connections []struct {
 			Models []string `json:"models"`
 		} `json:"connections"`
 	}
-	_ = json.Unmarshal(b, &state)
-	if len(state.Connections) != 1 || len(state.Connections[0].Models) == 0 {
-		t.Fatalf("SDK models not registered: %s", b)
+	// The SDK registers provider models asynchronously after the connection
+	// appears, so wait for them instead of assuming a fixed delay.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		status, b = request("GET", "/api/state", admin, "")
+		if status != 200 || strings.Contains(string(b), "fixture-private-access-token") {
+			t.Fatalf("state leaked credentials: %d", status)
+		}
+		_ = json.Unmarshal(b, &state)
+		if len(state.Connections) == 1 && len(state.Connections[0].Models) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("SDK models not registered: %s", b)
+		}
 	}
 	model := state.Connections[0].Models[0]
 	for _, m := range state.Connections[0].Models {
@@ -527,6 +543,279 @@ func TestEmbeddedService(t *testing.T) {
 	key := makeKey("null")
 	path := "/providers/codex/codex/v1/responses"
 	payload := fmt.Sprintf(`{"model":%q,"input":"test"}`, model)
+	t.Run("key base URL preserves native HTTP catalogs and WebSocket policies", func(test *testing.T) {
+		if status, body := request("POST", "/api/connections", admin, `{"provider":"claude","name":"Claude"}`); status != 201 {
+			test.Fatalf("Claude setup: %d %s", status, body)
+		}
+		defer request("DELETE", "/api/connections/claude", admin, "")
+		clientKey := makeKey("null")
+		var keyID string
+		for id, candidate := range store.read().Keys {
+			if candidate.Hash == digest(clientKey) {
+				keyID = id
+			}
+		}
+		rootPath := "/keys/" + keyID
+		patch := fmt.Sprintf(`{"grants":[{"connectionId":"codex","accountIds":["account-b@example.com.json"],"models":[%q]},{"connectionId":"claude","accountIds":["account-c"],"models":null}]}`, model)
+		if status, body := request("PATCH", "/api/keys/"+keyID, admin, patch); status != 200 {
+			test.Fatalf("grant update: %d %s", status, body)
+		}
+		status, body := request("GET", rootPath+"/v1/models", clientKey, "")
+		if status != 200 || !strings.Contains(string(body), model) || !strings.Contains(string(body), `"display_name":"Claude Haiku 5.5"`) {
+			test.Fatalf("merged native discovery: %d %s", status, body)
+		}
+		var catalog struct{ Data []struct{ ID string } }
+		_ = json.Unmarshal(body, &catalog)
+		claudeModel := ""
+		for _, entry := range catalog.Data {
+			if strings.HasPrefix(entry.ID, "claude-") {
+				claudeModel = entry.ID
+				break
+			}
+		}
+		status, body = request("GET", rootPath+"/backend-api/codex/models", clientKey, "")
+		if status != 200 || !strings.Contains(string(body), model) || strings.Contains(string(body), "claude-") {
+			test.Fatalf("Codex discovery: %d %s", status, body)
+		}
+		for _, endpoint := range []string{"/v1/responses", "/v1/responses/compact", "/backend-api/codex/responses"} {
+			if status, body = request("POST", rootPath+endpoint, clientKey, payload); status != 200 {
+				test.Fatalf("native %s: %d %s", endpoint, status, body)
+			}
+		}
+		if status, body = request("POST", rootPath+"/v1/messages", clientKey, fmt.Sprintf(`{"model":%q,"max_tokens":10,"messages":[]}`, claudeModel)); status != 200 {
+			test.Fatalf("native Claude: %d %s", status, body)
+		}
+		socket, _, err := websocket.DefaultDialer.Dial(strings.Replace(root, "http://", "ws://", 1)+rootPath+"/backend-api/codex/responses", http.Header{"Authorization": {"Bearer " + clientKey}})
+		if err != nil {
+			test.Fatal(err)
+		}
+		defer socket.Close()
+		turn := func(want string) {
+			test.Helper()
+			if err := socket.WriteJSON(map[string]any{"type": "response.create", "model": model, "input": []any{}}); err != nil {
+				test.Fatal(err)
+			}
+			_ = socket.SetReadDeadline(time.Now().Add(5 * time.Second))
+			for {
+				_, message, err := socket.ReadMessage()
+				if err != nil {
+					test.Fatal(err)
+				}
+				if strings.Contains(string(message), want) {
+					return
+				}
+			}
+		}
+		turn("response.completed")
+		if status, body = request("PATCH", "/api/keys/"+keyID, admin, `{"enabled":false}`); status != 200 {
+			test.Fatalf("pause: %d %s", status, body)
+		}
+		turn("paused, archived, or expired")
+		capture.mu.Lock()
+		capture.ids = nil
+		capture.mu.Unlock()
+	})
+	t.Run("key WebSocket selects by first frame and keeps its connector", func(t *testing.T) {
+		if err := store.change(func(d *diskState) error {
+			alternate := d.Connections["codex"]
+			alternate.ID = "codex-alternate"
+			alternate.Name = "Alternate Codex"
+			d.Connections[alternate.ID] = alternate
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defer store.change(func(d *diskState) error { delete(d.Connections, "codex-alternate"); return nil })
+		body := fmt.Sprintf(`{"name":"WebSocket multi-connector","grants":[{"connectionId":"codex","accountIds":["account-b@example.com.json"],"models":[%q]},{"connectionId":"codex-alternate","accountIds":["account-b@example.com.json"],"models":[%q]}]}`, model, model)
+		status, encoded := request("POST", "/api/keys", admin, body)
+		if status != 201 {
+			t.Fatalf("create key: %d %s", status, encoded)
+		}
+		var created struct {
+			Key   Key    `json:"key"`
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal(encoded, &created)
+		defer request("DELETE", "/api/keys/"+created.Key.ID, admin, "")
+		// Keep the canonical connector busy so first-frame selection picks the
+		// otherwise equally compatible alternate connector.
+		release, ok := app.beginConnection(store.read().Connections["codex"])
+		if !ok {
+			t.Fatal("hold canonical connector")
+		}
+		defer release()
+		socket, _, err := websocket.DefaultDialer.Dial(strings.Replace(root, "http://", "ws://", 1)+"/keys/"+created.Key.ID+"/backend-api/codex/responses", http.Header{"Authorization": {"Bearer " + created.Token}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer socket.Close()
+		turn := func(want string) {
+			t.Helper()
+			if err := socket.WriteJSON(map[string]any{"type": "response.create", "model": model, "input": []any{}}); err != nil {
+				t.Fatal(err)
+			}
+			_ = socket.SetReadDeadline(time.Now().Add(8 * time.Second))
+			for {
+				_, frame, err := socket.ReadMessage()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(frame), want) {
+					return
+				}
+			}
+		}
+		turn("response.completed")
+		app.routeMu.Lock()
+		alternateLoad := app.routeLoads["codex-alternate"]
+		app.routeMu.Unlock()
+		if alternateLoad != 1 {
+			t.Fatal("first frame did not occupy the unloaded connector")
+		}
+		if status, encoded := request("PATCH", "/api/connections/codex-alternate", admin, `{"enabled":false}`); status != 200 {
+			t.Fatalf("pause connector: %d %s", status, encoded)
+		}
+		turn("connection is paused")
+	})
+	t.Run("actual native WebSocket preserves continuations and blocks at recorded cap", func(t *testing.T) {
+		clientKey := makeKey("10")
+		id := ""
+		for keyID, k := range store.read().Keys {
+			if k.Hash == digest(clientKey) {
+				id = keyID
+			}
+		}
+		if status, b := request("PATCH", "/api/keys/"+id, admin, `{"budgetMode":"actual","weeklyTokenLimit":30}`); status != 200 {
+			t.Fatal(status, string(b))
+		}
+		ws, _, err := websocket.DefaultDialer.Dial(strings.Replace(root, "http://", "ws://", 1)+"/providers/codex/codex/backend-api/codex/responses", http.Header{"Authorization": {"Bearer " + clientKey}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.Close()
+		seen := map[string]bool{}
+		for turn := 0; turn < 2; turn++ {
+			payload := map[string]any{"type": "response.create", "model": model, "input": []any{}, "max_output_tokens": 32000}
+			if turn > 0 {
+				payload["previous_response_id"] = "resp_fixture"
+			}
+			if err := ws.WriteJSON(payload); err != nil {
+				t.Fatal(err)
+			}
+			customWSRead(t, ws, "response.completed", 0)
+			// The fixture executor emits events without SDK usage. Supply the
+			// authoritative receipt asynchronously, as the real SDK does.
+			found := ""
+			var admission KeyBudgetAdmission
+			for pendingID, v := range store.read().KeyBudgetAdmissions {
+				if v.KeyID == id && !seen[pendingID] {
+					found, admission = pendingID, v
+					break
+				}
+			}
+			if found == "" {
+				t.Fatal("missing actual turn admission")
+			}
+			seen[found] = true
+			socketID := strings.Join(strings.Split(found, "-")[:2], "-")
+			app.HandleUsage(context.Background(), sdkusage.Record{APIKey: app.usageIdentity(id, "codex", "WS", socketID), RequestID: "actual-receipt-" + found, Provider: "codex", Model: "gpt-6.1-sol", RequestedAt: admission.At.Add(time.Millisecond), Detail: sdkusage.Detail{InputTokens: 10, OutputTokens: 5, TotalTokens: 15}})
+		}
+		customWSSend(t, ws, `{"type":"response.create","model":"`+model+`","input":[]}`)
+		body := customWSRead(t, ws, "error", 429)
+		if !strings.Contains(string(body), "spend_limit_reached") || store.read().Usage[usageID(id)] != 2 {
+			t.Fatal(string(body))
+		}
+	})
+	t.Run("native WebSocket budgets reserve each turn and report quota", func(t *testing.T) {
+		clientKey := makeKey("10")
+		id := ""
+		for keyID, k := range store.read().Keys {
+			if k.Hash == digest(clientKey) {
+				id = keyID
+			}
+		}
+		endpoint := "/api/keys/" + id
+		if status, b := request("PATCH", endpoint, admin, `{"weeklyTokenLimit":100000}`); status != 200 {
+			t.Fatal(status, b)
+		}
+		ws, _, err := websocket.DefaultDialer.Dial(strings.Replace(root, "http://", "ws://", 1)+"/providers/codex/codex/backend-api/codex/responses", http.Header{"Authorization": {"Bearer " + clientKey}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.Close()
+		for turn := 0; turn < 2; turn++ {
+			if err := ws.WriteJSON(map[string]any{"type": "response.create", "model": model, "input": []any{}, "max_output_tokens": 16}); err != nil {
+				t.Fatal(err)
+			}
+			_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+			for {
+				_, body, err := ws.ReadMessage()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(body), `"type":"error"`) {
+					t.Fatal(string(body))
+				}
+				if strings.Contains(string(body), "response.completed") {
+					break
+				}
+			}
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		pending := map[string]KeyBudgetReservation{}
+		for time.Now().Before(deadline) {
+			state := store.read()
+			for requestID, reservation := range state.KeyBudgetReservations {
+				if reservation.KeyID == id && reservation.Unknown && state.KeyBudgetAdmissions[requestID].Done {
+					pending[requestID] = reservation
+				}
+			}
+			if len(pending) == 2 {
+				break
+			}
+			time.Sleep(time.Millisecond * 5)
+		}
+		if len(pending) != 2 {
+			t.Fatal("native turns did not retain distinct unknown reservations", pending)
+		}
+		settled := 0
+		for requestID, reservation := range pending {
+			record := sdkusage.Record{APIKey: app.usageIdentity(id, "codex", "WS", requestID), RequestID: "callback-" + requestID, Provider: "codex", Model: "gpt-6.1-sol", RequestedAt: reservation.At, Detail: sdkusage.Detail{InputTokens: 10, OutputTokens: 5, TotalTokens: 15}}
+			app.HandleUsage(context.Background(), record)
+			app.HandleUsage(context.Background(), record)
+			settled++
+			state := store.read()
+			used, _, _ := weeklyBudgetUsage(state, id, now())
+			if used.Tokens != int64(settled*15) {
+				t.Fatal("late native usage was charged twice or to the wrong turn", used)
+			}
+			remaining := 0
+			for _, reservation := range state.KeyBudgetReservations {
+				if reservation.KeyID == id {
+					remaining++
+				}
+			}
+			if remaining != 2-settled {
+				t.Fatal("callback changed a different turn's reservation", remaining)
+			}
+		}
+		if status, b := request("PATCH", endpoint, admin, `{"weeklyTokenLimit":0}`); status != 200 {
+			t.Fatal(status, b)
+		}
+		_ = ws.WriteJSON(map[string]any{"type": "response.create", "model": model, "input": []any{}})
+		for {
+			_, body, err := ws.ReadMessage()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(body), "spend_limit_reached") {
+				break
+			}
+		}
+		if got := store.read().Usage[usageID(id)]; got != 2 {
+			t.Fatal("native turns consumed wrong number of daily slots", got)
+		}
+	})
 	t.Run("WebSocket per-turn caps and fresh grants", func(t *testing.T) {
 		clientKey := makeKey("1")
 		headers := http.Header{"Authorization": []string{"Bearer " + clientKey}}
@@ -1074,7 +1363,10 @@ func TestEmbeddedService(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(persisted.read().Keys[before.ID], archived) || !reflect.DeepEqual(persisted.read().KeyUsage[before.ID], totals) {
+		savedUsage := persisted.read().KeyUsage[before.ID]
+		confirmed := savedUsage.Confirmed
+		savedUsage.Confirmed = nil
+		if !reflect.DeepEqual(persisted.read().Keys[before.ID], archived) || !reflect.DeepEqual(savedUsage, totals) || confirmed == nil || *confirmed != (UsageTotals{}) {
 			t.Fatal("archive or lifetime usage lost on restart")
 		}
 		status, _ = request("POST", "/api/keys", admin, fmt.Sprintf(`{"name":"Duplicate","existingKey":%q,"grants":[{"connectionId":"codex","accountIds":null,"models":null}]}`, clientKey))

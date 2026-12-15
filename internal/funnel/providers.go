@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -202,7 +203,7 @@ func (a *App) publicConnection(conn Connection) gin.H {
 	sort.Slice(accounts, func(i, j int) bool { return accounts[i].ID < accounts[j].ID })
 	sort.Slice(archived, func(i, j int) bool { return archived[i].ID < archived[j].ID })
 	sort.Strings(models)
-	return gin.H{"id": conn.ID, "provider": conn.Provider, "name": conn.Name, "enabled": conn.Enabled, "createdAt": conn.CreatedAt, "accounts": accounts, "archivedAccounts": archived, "models": models, "syncedAt": synced, "error": nil, "hasApiKey": true, "hasManagementAccess": true}
+	return gin.H{"id": conn.ID, "provider": conn.Provider, "name": conn.Name, "enabled": conn.Enabled, "createdAt": conn.CreatedAt, "accounts": accounts, "archivedAccounts": archived, "models": models, "syncedAt": synced, "error": nil, "hasApiKey": true, "hasManagementAccess": true, "connectorRouting": conn.ConnectorRouting}
 }
 func parseQuota(label string, window map[string]any, percentField, resetField string, used bool) Quota {
 	q := Quota{Label: label}
@@ -351,6 +352,20 @@ func (a *App) provider(c *gin.Context) {
 		return
 	}
 	provider, id, path := parts[0], parts[1], "/"+parts[2]
+	if isKeyQuotaPath(path, c.Request.Method) {
+		_, _, keyID, status, message := a.authorizeProvider(provider, id, bearer(c.Request), "", false, nil)
+		if status != 200 {
+			fail(c, status, message)
+			return
+		}
+		key, ok := a.store.read().Keys[keyID]
+		if !ok {
+			fail(c, 401, "Supply an active client key.")
+			return
+		}
+		a.keyQuotaResponse(c, key)
+		return
+	}
 	isWS := websocket.IsWebSocketUpgrade(c.Request) && c.Request.Method == "GET" &&
 		((provider == "codex" && (path == "/v1/responses" || path == "/backend-api/codex/responses")) ||
 			(provider == "custom" && path == "/v1/responses"))
@@ -364,8 +379,7 @@ func (a *App) provider(c *gin.Context) {
 	if c.Request.Method == "POST" {
 		var e error
 		var status int
-		// An unknown key is turned away before its body is read into memory.
-		limit, known := a.store.providerBodyLimit(value)
+		limit, known := a.store.lookupBodyLimit(value)
 		if !known {
 			fail(c, 401, "Supply a valid client key.")
 			return
@@ -394,47 +408,120 @@ func (a *App) provider(c *gin.Context) {
 			return
 		}
 	}
-	conn, grant, keyID, status, message := a.authorizeProvider(provider, id, value, model, !isWS, nil, nil)
+	a.serveProvider(c, provider, id, path, body, model, isWS, false)
+}
+
+func (a *App) serveProvider(c *gin.Context, provider, id, path string, body []byte, model string, isWS, tracked bool) {
+	value := bearer(c.Request)
+	conn, grant, keyID, status, message := a.authorizeProvider(provider, id, value, model, !isWS && c.Request.Method == "POST", nil)
+	if key, ok := a.store.read().Keys[keyID]; ok {
+		writeKeyQuotaHeaders(c, keyQuotas(a.store.read(), key, now()))
+	}
 	if status != 200 {
 		if keyID != "" {
-			transport := "HTTP"
-			if isWS {
-				transport = "WS"
-			}
-			a.logRequest(RequestLog{ID: token()[:24], At: now(), ConnectionID: id, Provider: provider, KeyID: keyID, Model: model, Status: status, Transport: transport, ErrorCode: "access_denied"})
+			a.logRequest(RequestLog{ID: token()[:24], At: now(), ConnectionID: id, Provider: provider, KeyID: keyID, Model: model, Status: status, Transport: "HTTP", ErrorCode: "access_denied"})
 		}
-		fail(c, status, message)
+		if retry := a.keyRouteRetryAt(keyID, model); status == 503 && !retry.IsZero() {
+			failRouteUnavailable(c, retry, message)
+		} else {
+			fail(c, status, message)
+		}
 		return
 	}
+	a.serveAuthorizedProvider(c, conn, grant, keyID, path, body, model, isWS, tracked, token()[:24])
+}
+
+func (a *App) serveAuthorizedProvider(c *gin.Context, conn Connection, grant Grant, keyID, path string, body []byte, model string, isWS, tracked bool, requestID string) {
+	provider := conn.Provider
+	if conn.isCustom() {
+		defer a.releaseRouteProbe(conn.ID, conn.CustomAccounts[0].ID, model)
+	}
+	if !tracked && (isWS || c.Request.Method == "POST") {
+		release, ok := a.beginConnection(conn)
+		if !ok {
+			if !isWS {
+				releaseKeyRequestSlot(a.store, keyID)
+			}
+			failRouteUnavailable(c, now().Add(time.Second), "Connector concurrent request limit reached.")
+			return
+		}
+		defer release()
+	}
 	if isWS {
+		if a.store.read().Keys[keyID].BudgetMode == "actual" && !conn.isCustom() {
+			a.actualWebsocket(c, conn, grant, keyID, path)
+			return
+		}
+		if a.store.read().Keys[keyID].strictBudget() {
+			a.budgetWebsocket(c, conn, grant, keyID, path)
+			return
+		}
 		if conn.isCustom() {
-			a.customWebsocket(c, conn, keyID)
+			a.customWebsocket(c, conn, grant, keyID)
 		} else {
 			a.websocket(c, conn, grant, keyID)
 		}
 		return
 	}
+	// The native Codex HTTP executor strips previous_response_id and does
+	// not retain conversation state. Never dispatch a contextless follow-up.
+	if provider == "codex" && c.Request.Method == http.MethodPost {
+		var refs struct {
+			Previous     json.RawMessage `json:"previous_response_id"`
+			Conversation json.RawMessage `json:"conversation"`
+		}
+		if json.Unmarshal(body, &refs) != nil || !plainPolicyFields(body, "previous_response_id", "conversation") {
+			releaseKeyRequestSlot(a.store, keyID)
+			fail(c, 400, "Supply model, stream and conversation fields once each in lower case.")
+			return
+		}
+		for _, field := range []struct {
+			name string
+			raw  json.RawMessage
+		}{{"previous_response_id", refs.Previous}, {"conversation", refs.Conversation}} {
+			if len(field.raw) == 0 || string(field.raw) == "null" {
+				continue
+			}
+			releaseKeyRequestSlot(a.store, keyID)
+			failKeyBudget(c, budgetRequestFailure("unsupported_parameter", field.name, "Native Codex HTTP/SSE cannot resume server-side history. Send the full input without '%s', or use previous_response_id on the original WebSocket.", field.name))
+			return
+		}
+	}
+	started := time.Now()
+	selectedAccount := &atomic.Pointer[core.Auth]{}
+	if c.Request.Method == "POST" && (path == "/v1/responses" || path == "/backend-api/codex/responses") {
+		observer := &affinityWriter{ResponseWriter: c.Writer, app: a, connection: conn, keyID: keyID, selected: selectedAccount}
+		c.Writer = observer
+		defer observer.finish()
+	}
 	if conn.isCustom() {
-		a.customProvider(c, conn, grant, keyID, model, path, body)
+		a.customProvider(c, conn, grant, keyID, model, path, body, requestID)
 		return
 	}
 	if provider == "claude" {
 		noteClaudeClient(c.Request.UserAgent())
 	}
 
-	started := time.Now()
-	requestID := token()[:24]
+	if c.Request.Method == http.MethodPost && !strings.HasSuffix(path, "/count_tokens") {
+		boundedBody, err := reserveKeyBudget(a.store, keyID, requestID, provider, model, path, body)
+		if err != nil {
+			releaseKeyRequestSlot(a.store, keyID)
+			failKeyBudget(c, err)
+			return
+		}
+		body = boundedBody
+	}
 	c.Set("userApiKey", a.usageIdentity(keyID, conn.ID, "HTTP", requestID))
 	defer func() {
 		entry := RequestLog{ID: requestID, At: now(), ConnectionID: conn.ID, KeyID: keyID, Model: model, Provider: provider, Transport: "HTTP", Status: c.Writer.Status(), DurationMs: time.Since(started).Milliseconds()}
-		if c.Request.Method == "GET" && entry.Status == 200 {
+		if c.Request.Method == http.MethodGet && entry.Status == 200 {
 			entry.Tokens, entry.Cost = modelDiscoveryUsage()
 		}
 		a.logRequest(entry)
 	}()
 
 	// Fresh policy travels through the Gin request to the SDK selector, including retries.
-	ctx := context.WithValue(c.Request.Context(), scopeKey{}, scope{provider: provider, keyID: keyID, ids: grant.AccountIDs, subscriptionOnly: grant.SubscriptionOnly, routing: grant.Routing})
+	ctx := context.WithValue(c.Request.Context(), scopeKey{}, scope{provider: provider, keyID: keyID, ids: grant.AccountIDs, subscriptionOnly: grant.SubscriptionOnly, routing: grant.Routing, budgetRequestID: requestID, selected: selectedAccount})
 	if provider == "claude" {
 		ctx = httptransport.WithDecorator(ctx, func(next http.RoundTripper) http.RoundTripper {
 			return claudeCompressionTransport{next}
@@ -499,11 +586,7 @@ func (a *App) RefreshAll(ctx context.Context) {
 	}
 }
 
-// authorizeProvider checks a request against the client key's current access
-// and, with reserve, counts it against the daily cap. A turn on an open
-// WebSocket passes what it opened with: the grant for the SDK's providers,
-// which must be unchanged, or the connection for a custom one.
-func (a *App) authorizeProvider(provider, id, value, model string, reserve bool, expected *Grant, socket *Connection) (conn Connection, grant Grant, keyID string, status int, message string) {
+func (a *App) authorizeProvider(provider, id, value, model string, reserve bool, expected *Grant, pinned ...*ResponseAffinity) (conn Connection, grant Grant, keyID string, status int, message string) {
 	for _, k := range a.store.read().Keys {
 		if value != "" && k.Hash == digest(value) {
 			keyID = k.ID
@@ -514,6 +597,7 @@ func (a *App) authorizeProvider(provider, id, value, model string, reserve bool,
 		return conn, grant, keyID, 401, "Supply a valid client key."
 	}
 	authProviders := a.accountProviders()
+	claimedProbe := false
 	err := a.store.change(func(d *diskState) error {
 		k, ok := d.Keys[keyID]
 		if !ok || k.ArchivedAt != nil || !k.Enabled || (k.ExpiresAt != nil && !k.ExpiresAt.After(now())) {
@@ -545,6 +629,14 @@ func (a *App) authorizeProvider(provider, id, value, model string, reserve bool,
 			message = "This key does not allow the provider or model."
 			return fmt.Errorf("denied")
 		}
+		if len(pinned) > 0 && pinned[0] != nil {
+			pin := pinned[0]
+			if pin.ConnectionID != id || pin.Fingerprint != affinityFingerprint(conn, pin.AccountID) || grant.AccountIDs != nil && !contains(grant.AccountIDs, pin.AccountID) {
+				status, message = 409, "The original upstream account is no longer permitted or has changed."
+				return fmt.Errorf("denied")
+			}
+			grant.AccountIDs = []string{pin.AccountID}
+		}
 		if conn.isCustom() {
 			if model != "" && !contains(conn.Models, model) {
 				status = 403
@@ -552,20 +644,16 @@ func (a *App) authorizeProvider(provider, id, value, model string, reserve bool,
 				return fmt.Errorf("denied")
 			}
 			allowed := grant.AccountIDs
-			if socket != nil {
-				// The socket stays on the upstream and the key it opened with.
-				if conn.BaseURL != socket.BaseURL || conn.WireAPI != customWireResponses || !conn.SupportsStreaming || !conn.SupportsWebSockets {
-					status, message = 403, "Connection settings changed. Reconnect the WebSocket."
-					return fmt.Errorf("denied")
-				}
-				pinned := socket.CustomAccounts[0].ID
-				if allowed != nil && !contains(allowed, pinned) {
+			if expected != nil {
+				// Keep a duplex socket on its original upstream credential, while
+				// checking that the current grant still permits that account.
+				if len(expected.AccountIDs) != 1 || (allowed != nil && !contains(allowed, expected.AccountIDs[0])) {
 					status, message = 403, "Account access changed. Reconnect the WebSocket."
 					return fmt.Errorf("denied")
 				}
-				allowed = []string{pinned}
+				allowed = expected.AccountIDs
 			}
-			account := pickCustomAccount(conn, allowed)
+			account := a.pickCustomRoute(conn, allowed, model, false)
 			if account == nil {
 				status = 503
 				message = "Assigned account unavailable."
@@ -588,9 +676,9 @@ func (a *App) authorizeProvider(provider, id, value, model string, reserve bool,
 				}
 			}
 		}
-		if k.DailyLimit != nil && d.Usage[usageID(k.ID)] >= *k.DailyLimit {
+		if reserve && model != "" && k.DailyLimit != nil && d.Usage[usageID(k.ID)] >= *k.DailyLimit {
 			status = 429
-			message = "Daily request limit reached. Resets at midnight UTC."
+			message = dailyKeyLimitMessage
 			return fmt.Errorf("denied")
 		}
 		if expected != nil && !reflect.DeepEqual(*expected, grant) {
@@ -598,9 +686,14 @@ func (a *App) authorizeProvider(provider, id, value, model string, reserve bool,
 			message = "Account access changed. Reconnect the WebSocket."
 			return fmt.Errorf("denied")
 		}
-		if !reserve {
+		if !reserve || model == "" {
 			return nil
 		}
+		if conn.isCustom() && !a.claimCustomProbe(conn.ID, conn.CustomAccounts[0].ID, model) {
+			status, message = 503, "Assigned account is cooling down."
+			return fmt.Errorf("denied")
+		}
+		claimedProbe = conn.isCustom()
 		d.Usage[usageID(k.ID)]++
 		t := now()
 		k.LastUsedAt = &t
@@ -608,6 +701,9 @@ func (a *App) authorizeProvider(provider, id, value, model string, reserve bool,
 		return nil
 	})
 	if err != nil {
+		if claimedProbe {
+			a.releaseRouteProbe(conn.ID, conn.CustomAccounts[0].ID, model)
+		}
 		if status == 0 {
 			status = 500
 			message = "Could not reserve request."

@@ -30,6 +30,7 @@ import (
 type privateRequest struct{}
 type scopeKey struct{}
 type scope struct {
+	budgetRequestID  string
 	provider         string
 	keyID            string
 	ids              []string
@@ -38,6 +39,7 @@ type scope struct {
 	selected         *atomic.Pointer[core.Auth]
 }
 type selector struct {
+	admitAttempt          func(string) error
 	rr                    core.RoundRobinSelector
 	subscriptionAvailable func(context.Context, *core.Auth) bool
 	// inputs reads current routing settings and quota snapshots, so setting
@@ -107,6 +109,11 @@ func (s *selector) Pick(ctx context.Context, provider, model string, opts execut
 	}
 	if !allowed.subscriptionOnly {
 		selected, err := s.route(ctx, allowed.provider, model, opts, candidates, route, snaps)
+		if err == nil && allowed.budgetRequestID != "" && s.admitAttempt != nil {
+			if err = s.admitAttempt(allowed.budgetRequestID); err != nil {
+				return nil, err
+			}
+		}
 		if err == nil && allowed.selected != nil {
 			allowed.selected.Store(selected.Clone())
 		}
@@ -118,6 +125,11 @@ func (s *selector) Pick(ctx context.Context, provider, model string, opts execut
 			return nil, err
 		}
 		if allowed.provider == "codex" && s.subscriptionAvailable != nil && s.subscriptionAvailable(ctx, selected) {
+			if allowed.budgetRequestID != "" && s.admitAttempt != nil {
+				if err := s.admitAttempt(allowed.budgetRequestID); err != nil {
+					return nil, err
+				}
+			}
 			if allowed.selected != nil {
 				allowed.selected.Store(selected.Clone())
 			}
@@ -168,20 +180,29 @@ func contains(items []string, v string) bool {
 }
 
 type App struct {
-	usageOwner string
-	resetMu    sync.Mutex
-	store      *Store
-	core       *core.Manager
-	engine     *gin.Engine
-	management string
-	publicURL  string
-	origins    []string
-	dist       string
-	responses  *openai.OpenAIResponsesAPIHandler
-	claude     *claude.ClaudeCodeAPIHandler
-	base       *handlers.BaseAPIHandler
-	failures   map[string][]int64
-	gate       chan struct{}
+	usageOwner     string
+	resetMu        sync.Mutex
+	store          *Store
+	core           *core.Manager
+	engine         *gin.Engine
+	management     string
+	publicURL      string
+	origins        []string
+	dist           string
+	responses      *openai.OpenAIResponsesAPIHandler
+	claude         *claude.ClaudeCodeAPIHandler
+	base           *handlers.BaseAPIHandler
+	failures       map[string][]int64
+	gate           chan struct{}
+	routeMu        sync.Mutex
+	routeLoads     map[string]int
+	routeLast      map[string]uint64
+	routeClock     uint64
+	routeCooldowns map[routeHealthKey]routeCooldown
+	// executorOverride replaces executors the SDK registers, including when a
+	// model catalog refresh re-registers them. Tests keep provider calls on a
+	// stub; production leaves it nil.
+	executorOverride func(string, core.ProviderExecutor) core.ProviderExecutor
 }
 
 func NewRuntime(store *Store, host string, port int, publicURL, dist string, additionalOrigins ...string) (*App, *cliproxy.Service, error) {
@@ -212,6 +233,7 @@ func NewRuntime(store *Store, host string, port int, publicURL, dist string, add
 	selection.auths = manager.List
 	a := &App{usageOwner: token(), store: store, core: manager, management: management, publicURL: strings.TrimRight(publicURL, "/"), dist: dist, failures: map[string][]int64{}, gate: make(chan struct{}, 1)}
 	selection.subscriptionAvailable = a.codexSubscriptionAvailable
+	selection.admitAttempt = a.admitBudgetAttempt
 	a.origins = append([]string{a.publicURL}, additionalOrigins...)
 	sdkusage.RegisterNamedPlugin("ai-funnel:"+store.dir, a)
 	// OAuth callback files stay separate from the encrypted account store.
@@ -223,9 +245,20 @@ func NewRuntime(store *Store, host string, port int, publicURL, dist string, add
 	if e = os.WriteFile(cfgPath, []byte("host: 127.0.0.1\nport: 4310\n"), 0600); e != nil {
 		return nil, nil, e
 	}
-	svc, e := cliproxy.NewBuilder().WithConfig(cfg).WithConfigPath(cfgPath).WithCoreAuthManager(manager).WithWatcherFactory(func(string, string, func(*config.Config)) (*cliproxy.WatcherWrapper, error) {
+	builder := cliproxy.NewBuilder().WithConfig(cfg).WithConfigPath(cfgPath).WithCoreAuthManager(manager).WithWatcherFactory(func(string, string, func(*config.Config)) (*cliproxy.WatcherWrapper, error) {
 		return &cliproxy.WatcherWrapper{}, nil
-	}).WithServerOptions(
+	})
+
+	// The SDK re-registers executors whenever its model catalog refreshes.
+	// Tests pin their stubs through this seam so a refresh cannot route
+	// fixture credentials to a real provider.
+	builder = builder.WithExecutorWrapper(func(provider string, exec core.ProviderExecutor) core.ProviderExecutor {
+		if a.executorOverride != nil {
+			return a.executorOverride(provider, exec)
+		}
+		return nil
+	})
+	svc, e := builder.WithServerOptions(
 		// With request-log off the SDK still writes every failed request, body
 		// included, to a plaintext error log. Bodies here carry credentials.
 		sdkapi.WithRequestLoggerFactory(nil),
@@ -300,6 +333,10 @@ func (a *App) middleware(c *gin.Context) {
 	}
 	if strings.HasPrefix(path, "/api/") {
 		a.dashboard(c)
+		return
+	}
+	if strings.HasPrefix(path, "/keys/") {
+		a.keyProvider(c)
 		return
 	}
 	if strings.HasPrefix(path, "/providers/") && strings.Count(path, "/") >= 3 {

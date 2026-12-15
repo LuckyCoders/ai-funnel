@@ -50,13 +50,22 @@ var prices = map[string]rate{
 }
 
 // at is when the request was made, for prices that change on a date.
-func estimateCost(provider, model, tier string, t Tokens, at time.Time) Cost {
+func estimateCost(provider, model, tier string, t Tokens, requestedAt ...time.Time) Cost {
+	at := now()
+	if len(requestedAt) > 0 {
+		at = requestedAt[0]
+	}
 	c := Cost{Model: model, Tier: tier, Version: "2026-11-11"}
 	name := strings.TrimSpace(strings.Split(model, "(")[0])
 	name = strings.TrimSuffix(name, "-latest")
 	// A custom upstream serving a GPT model, often listed as "openai/gpt-...",
 	// is estimated at OpenAI's published price. What it really charges is unknown.
 	custom := provider == "custom"
+	if custom {
+		if id, modelTier, ok := normalizeOpenRouterModel(model); ok {
+			return estimateOpenRouter(model, id, tier, modelTier, t)
+		}
+	}
 	if name = strings.TrimPrefix(name, "openai/"); custom && strings.HasPrefix(name, "gpt") {
 		provider = "codex"
 	}
@@ -127,6 +136,17 @@ func estimateCost(provider, model, tier string, t Tokens, at time.Time) Cost {
 		p.writeMax *= 2
 		p.output *= 1.5
 	}
+	fill(&c, t, p, multiplier)
+	if custom {
+		c.Note = "Estimated at OpenAI's published price"
+	}
+	if t.CacheWrite > 0 {
+		c.Note = "Cache-write retention not reported; range uses published short/long retention prices"
+	}
+	return c
+}
+
+func fill(c *Cost, t Tokens, p rate, multiplier float64) {
 	c.Input = float64(t.Input) * p.input / 1e6 * multiplier
 	c.Output = float64(t.Output) * p.output / 1e6 * multiplier
 	c.Reasoning = float64(t.Reasoning) * p.output / 1e6 * multiplier
@@ -135,11 +155,46 @@ func estimateCost(provider, model, tier string, t Tokens, at time.Time) Cost {
 	c.Min = c.Input + c.Output + c.Reasoning + c.CacheRead + c.CacheWrite
 	c.Max = c.Min + float64(t.CacheWrite)*(p.writeMax-p.writeMin)/1e6*multiplier
 	c.Priced = true
-	if custom {
-		c.Note = "Estimated at OpenAI's published price"
+}
+
+func estimateOpenRouter(model, id, tier, modelTier string, t Tokens) Cost {
+	c := Cost{Model: model, Tier: tier, Note: "Estimated at OpenRouter's endpoint price"}
+	set := openRouterRates.Load()
+	if set == nil {
+		c.Note = "OpenRouter prices not loaded"
+		return c
 	}
-	if t.CacheWrite > 0 {
-		c.Note = "Cache-write retention not reported; range uses published short/long retention prices"
+	tiers, ok := set.models[id]
+	if !ok {
+		c.Note = "No verified model price"
+		return c
 	}
+	if t.Unclassified > 0 {
+		c.Note = "Provider did not classify all tokens"
+		return c
+	}
+	switch tier {
+	case "", "auto", "default", "standard":
+		tier = "standard"
+	}
+	if modelTier != "" {
+		if tier != "standard" && tier != modelTier {
+			c.Note = "Model variant conflicts with service tier"
+			return c
+		}
+		tier = modelTier
+		c.Tier = tier
+	}
+	p, ok := tiers[tier]
+	if !ok {
+		c.Note = "Unverified service tier"
+		return c
+	}
+	c.Version = set.asOf
+	fill(&c, t, p, 1)
 	return c
+}
+
+func estimateCostAt(provider, model, tier string, t Tokens, at time.Time) Cost {
+	return estimateCost(provider, model, tier, t, at)
 }

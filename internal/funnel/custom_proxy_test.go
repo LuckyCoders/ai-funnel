@@ -141,3 +141,74 @@ func TestCustomSOCKSFailureNeverFallsBackDirect(test *testing.T) {
 		test.Fatalf("failed proxy fell back to direct: %v, calls %d", err, directCalls.Load())
 	}
 }
+
+func TestCustomSOCKSRejectedAuthenticationDoesNotLeaveUnknownBudget(test *testing.T) {
+	for _, limited := range []bool{false, true} {
+		test.Run(fmt.Sprint(limited), func(test *testing.T) {
+			address, _ := socksFixture(test)
+			app := keyRouteFixture(test, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { test.Error("request bypassed proxy") }))
+			if err := app.store.change(func(state *diskState) error {
+				connection := state.Connections["alpha"]
+				connection.BaseURL = "http://upstream.invalid/v1"
+				connection.ProxyURL = strings.Replace(address, "fixture-password", "wrong-password", 1)
+				state.Connections[connection.ID] = connection
+				key := state.Keys["one"]
+				key.Grants = []Grant{{ConnectionID: connection.ID}}
+				if limited {
+					limit := int64(10000)
+					key.DailyTokenLimit = &limit
+				}
+				state.Keys[key.ID] = key
+				return nil
+			}); err != nil {
+				test.Fatal(err)
+			}
+			response := keyRouteCall(app, "POST", "/keys/one/v1/responses", "client-one", `{"model":"common","max_output_tokens":1}`)
+			if response.Code != 502 {
+				test.Fatal(response.Code, response.Body)
+			}
+			state := app.store.read()
+			if len(state.KeyBudgetReservations) != 0 {
+				test.Fatal("proxy rejection retained an uncertain budget", state.KeyBudgetReservations)
+			}
+			for _, admission := range state.KeyBudgetAdmissions {
+				if !admission.Settled {
+					test.Fatal("pre-dispatch failure was not settled", admission)
+				}
+			}
+		})
+	}
+}
+
+func TestCustomSOCKSInferenceAndSSE(test *testing.T) {
+	address, hosts := socksFixture(test)
+	app := keyRouteFixture(test, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) { test.Error("inference bypassed proxy") }))
+	if err := app.store.change(func(state *diskState) error {
+		connection := state.Connections["alpha"]
+		connection.BaseURL, connection.ProxyURL = "http://upstream.invalid/v1", address
+		state.Connections[connection.ID] = connection
+		key := state.Keys["one"]
+		key.Grants = []Grant{{ConnectionID: connection.ID}}
+		state.Keys[key.ID] = key
+		return nil
+	}); err != nil {
+		test.Fatal(err)
+	}
+	for _, payload := range []string{`{"model":"common"}`, `{"model":"common","stream":true}`} {
+		response := keyRouteCall(app, "POST", "/keys/one/v1/responses", "client-one", payload)
+		if response.Code != 200 || !strings.Contains(response.Body.String(), `"total_tokens":12`) {
+			test.Fatalf("proxied inference: %d %s", response.Code, response.Body)
+		}
+		select {
+		case host := <-hosts:
+			if host != "upstream.invalid" {
+				test.Fatal(host)
+			}
+		default:
+			test.Fatal("inference missed SOCKS")
+		}
+	}
+	if usage := app.store.read().KeyUsage["one"]; usage.Tokens.Total != 24 || usage.Requests != 2 {
+		test.Fatalf("proxied telemetry: %+v", usage)
+	}
+}

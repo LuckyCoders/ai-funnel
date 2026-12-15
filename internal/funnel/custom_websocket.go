@@ -13,9 +13,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// An upstream event has this limit. A client message has its key's request
-// size limit instead.
-const customWebsocketLimit = 16 << 20
+const customWebsocketLimit = maxProviderBodyBytes
 
 type customWebsocketFrame struct {
 	kind int
@@ -24,20 +22,26 @@ type customWebsocketFrame struct {
 }
 
 // Limit both the compressed wire message and the decompressed JSON payload.
-// The library enforces the wire limit and closes the socket itself, with code
-// 1009 and no reason. A compressed stream could otherwise go on without end
-// while decoding to nothing.
-func customWebsocketRead(conn *websocket.Conn, limit int64, done <-chan struct{}) <-chan customWebsocketFrame {
+func customWebsocketRead(conn *websocket.Conn, done <-chan struct{}, limits ...func() int64) <-chan customWebsocketFrame {
 	frames := make(chan customWebsocketFrame, 1)
-	conn.SetReadLimit(limit)
+	if len(limits) == 0 {
+		conn.SetReadLimit(customWebsocketLimit)
+	}
 	go func() {
 		for {
+			if len(limits) > 0 {
+				conn.SetReadLimit(limits[0]())
+			}
 			kind, reader, err := conn.NextReader()
 			var body []byte
 			if err == nil {
+				limit := int64(customWebsocketLimit)
+				if len(limits) > 0 {
+					limit = limits[0]()
+				}
 				body, err = io.ReadAll(io.LimitReader(reader, limit+1))
 				if int64(len(body)) > limit {
-					err = &websocket.CloseError{Code: websocket.CloseMessageTooBig}
+					err = &websocket.CloseError{Code: websocket.CloseMessageTooBig, Text: "WebSocket message exceeds the server size limit"}
 				}
 			}
 			select {
@@ -95,6 +99,12 @@ func customWebsocketWrite(conn *websocket.Conn, body []byte) error {
 }
 
 func customWebsocketError(conn *websocket.Conn, status int, message string) error {
+	if status == 429 && message == dailyKeyLimitMessage {
+		at := now().UTC()
+		reset := at.Truncate(24 * time.Hour).Add(24 * time.Hour)
+		body, _ := json.Marshal(gin.H{"type": "error", "status": 429, "error": keyLimitError("daily_request_limit", message, reset, max(int64(1), int64(reset.Sub(at).Seconds())), nil)})
+		return customWebsocketWrite(conn, body)
+	}
 	kind := "invalid_request_error"
 	switch status {
 	case 401:
@@ -109,11 +119,11 @@ func customWebsocketError(conn *websocket.Conn, status int, message string) erro
 		}
 	}
 	body, _ := json.Marshal(gin.H{"type": "error", "status": status,
-		"error": gin.H{"type": kind, "code": kind, "message": message}})
+		"error": gin.H{"type": kind, "code": nil, "param": nil, "message": message}})
 	return customWebsocketWrite(conn, body)
 }
 
-func (a *App) customWebsocket(c *gin.Context, conn Connection, keyID string) {
+func (a *App) customWebsocket(c *gin.Context, conn Connection, grant Grant, keyID string) {
 	if conn.WireAPI != customWireResponses || !conn.SupportsStreaming || !conn.SupportsWebSockets {
 		fail(c, 404, "WebSockets are not enabled on this Responses connection.")
 		return
@@ -158,7 +168,7 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, keyID string) {
 	}
 	if err != nil {
 		a.logRequest(RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID,
-			Provider: "custom", Transport: "WS", Status: 502, ErrorCode: "custom_upstream_websocket_handshake"})
+			Provider: "custom", Transport: "WS", Status: 502, ErrorCode: "custom_upstream_websocket_handshake", ResponseStatus: "failed"})
 		fail(c, 502, "Custom provider WebSocket handshake failed.")
 		return
 	}
@@ -171,64 +181,127 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, keyID string) {
 	defer downstream.Close()
 	done := make(chan struct{})
 	defer close(done)
-	// The key's limit when the socket opens holds for as long as it is open.
-	limit, _ := a.store.providerBodyLimit(bearer(c.Request))
-	clientFrames, upstreamFrames := customWebsocketRead(downstream, limit, done), customWebsocketRead(upstream, customWebsocketLimit, done)
+	initialLimit := a.store.providerBodyLimit(bearer(c.Request))
+	clientFrames := customWebsocketRead(downstream, done, func() int64 {
+		a.store.mu.Lock()
+		limit := a.store.state.Keys[keyID].requestBodyLimit()
+		a.store.mu.Unlock()
+		return max(initialLimit, limit)
+	})
+	upstreamFrames := customWebsocketRead(upstream, done)
 	keepalive := time.NewTicker(30 * time.Second)
 	defer keepalive.Stop()
 	var pending *RequestLog
 	var started time.Time
 	previousModel := ""
-	finish := func(status int, errorCode string) {
+	finish := func(status int, responseStatus, errorCode string) {
 		if pending == nil {
 			return
 		}
-		pending.Status, pending.ErrorCode = status, errorCode
+		pending.Status, pending.ResponseStatus, pending.ErrorCode = status, responseStatus, errorCode
+		if pending.Tokens == nil {
+			pending.UsageMissing = true
+		}
 		pending.DurationMs = time.Since(started).Milliseconds()
+		if pending.Tokens == nil {
+			pending.Tokens, pending.Cost = &Tokens{}, &Cost{Note: "The upstream reported no token usage"}
+		}
 		a.logRequest(*pending)
 		pending = nil
 	}
-	defer func() { finish(499, "client_closed_request") }()
+	defer func() { finish(499, "incomplete", "custom_client_disconnected") }()
+	deny := func(model string, status int, message string) bool {
+		a.logRequest(RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID,
+			Provider: "custom", Model: model, Transport: "WS", Status: status, ErrorCode: "access_denied"})
+		return customWebsocketError(downstream, status, message) == nil
+	}
 	for {
 		select {
 		case frame := <-clientFrames:
 			if frame.err != nil {
 				if websocket.IsCloseError(frame.err, websocket.CloseMessageTooBig) {
 					_ = downstream.WriteControl(websocket.CloseMessage,
-						websocket.FormatCloseMessage(websocket.CloseMessageTooBig, requestBodyLimitMessage(limit)), time.Now().Add(time.Second))
+						websocket.FormatCloseMessage(websocket.CloseMessageTooBig, requestBodyLimitMessage(a.store.providerBodyLimit(bearer(c.Request)))), time.Now().Add(time.Second))
 				}
 				return
 			}
-			// A refused message leaves the socket open for the next one.
+			limit := a.store.providerBodyLimit(bearer(c.Request))
+			if int64(len(frame.body)) > limit {
+				if !deny("", 413, requestBodyLimitMessage(limit)) {
+					return
+				}
+				continue
+			}
 			model, body, err := customWebsocketRequest(frame.body, previousModel)
-			status, message := 400, "Supply a JSON text message."
-			var fresh Connection
-			switch {
-			case frame.kind != websocket.TextMessage:
-			case err != nil:
-				message = err.Error()
-			case pending != nil:
-				status, message = 409, "Wait for the current response to finish."
-			default:
-				fresh, _, _, status, message = a.authorizeProvider("custom", conn.ID, bearer(c.Request), model, true, nil, &conn)
-				if status != 200 {
-					a.logRequest(RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID,
-						Provider: "custom", Model: model, Transport: "WS", Status: status, ErrorCode: "access_denied"})
+			if frame.kind != websocket.TextMessage || err != nil {
+				message := "Supply a JSON text message."
+				if err != nil {
+					message = err.Error()
+				}
+				if !deny(model, 400, message) {
+					return
+				}
+				continue
+			}
+			if pending != nil {
+				if !deny(model, 409, "Wait for the current response to finish.") {
+					return
+				}
+				continue
+			}
+			key := a.store.read().Keys[keyID]
+			managedID := c.GetString("budgetWSRequestID")
+			if key.strictBudget() && managedID == "" {
+				if !deny(model, 409, "A usage budget was enabled. Reconnect this WebSocket to start budgeted turns.") {
+					return
+				}
+				continue
+			}
+			if key.strictBudget() {
+				var request struct{ Type string }
+				_ = json.Unmarshal(body, &request)
+				if request.Type != "response.create" {
+					if !deny(model, 400, "Budgeted turns require self-contained response.create events.") {
+						return
+					}
+					continue
+				}
+				if _, budgetErr := boundBudgetRequest(body, "/v1/responses"); budgetErr != nil {
+					if websocketBudgetError(downstream, budgetErr) != nil {
+						return
+					}
+					continue
 				}
 			}
+			fresh, _, _, status, message := a.authorizeProvider("custom", conn.ID, bearer(c.Request), model, managedID == "", &grant)
+			if status == 200 && (fresh.BaseURL != conn.BaseURL || fresh.WireAPI != customWireResponses ||
+				!fresh.SupportsStreaming || !fresh.SupportsWebSockets || fresh.CustomAccounts[0].APIKey != account.APIKey) {
+				status, message = 403, "Connection settings changed. Reconnect the WebSocket."
+			}
 			if status != 200 {
-				if customWebsocketError(downstream, status, message) != nil {
+				if !deny(model, status, message) {
 					return
 				}
 				continue
 			}
 			started = time.Now()
 			pending = &RequestLog{ID: token()[:24], At: now(), ConnectionID: conn.ID, KeyID: keyID, Model: model,
-				Provider: "custom", Transport: "WS", AccountID: account.ID, AccountName: fresh.CustomAccounts[0].Name, Plan: "Upstream key",
-				// Until the response reports its usage, the turn counts as unpriced.
-				Tokens: &Tokens{}, Cost: &Cost{Note: missingUsageNote}}
+				Provider: "custom", Transport: "WS", AccountID: account.ID, AccountName: fresh.CustomAccounts[0].Name, Plan: "Upstream key"}
+			if managedID != "" {
+				pending.ID = managedID
+			} else {
+				body, err = reserveTurnBudget(a.store, keyID, pending.ID, "custom", model, "/v1/responses", body, true)
+			}
+			if err != nil {
+				releaseKeyRequestSlot(a.store, keyID)
+				pending = nil
+				if websocketBudgetError(downstream, err) != nil {
+					return
+				}
+				continue
+			}
 			if customWebsocketWrite(upstream, body) != nil {
-				finish(502, "custom_upstream_transport")
+				finish(502, "incomplete", "custom_upstream_transport")
 				_ = customWebsocketError(downstream, 502, "Custom provider WebSocket disconnected.")
 				return
 			}
@@ -236,44 +309,41 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, keyID string) {
 		case frame := <-upstreamFrames:
 			if frame.err != nil {
 				if pending != nil {
-					finish(502, "custom_upstream_interrupted")
+					finish(502, "incomplete", "custom_upstream_incomplete")
 					_ = customWebsocketError(downstream, 502, "Custom provider WebSocket disconnected before the response finished.")
 				}
 				return
 			}
 			if frame.kind != websocket.TextMessage {
-				finish(502, "custom_upstream_invalid_frame")
+				finish(502, "failed", "custom_upstream_invalid_frame")
 				_ = customWebsocketError(downstream, 502, "Custom provider returned a non-JSON WebSocket message.")
 				return
 			}
 			var event map[string]any
 			if json.Unmarshal(frame.body, &event) != nil {
-				finish(502, "custom_upstream_invalid_frame")
+				finish(502, "failed", "custom_upstream_invalid_frame")
 				_ = customWebsocketError(downstream, 502, "Custom provider returned an invalid WebSocket event.")
 				return
 			}
-			// The event that ends a response also carries its usage.
-			if kind := str(event["type"]); pending != nil && contains([]string{"response.completed", "response.done", "response.incomplete", "response.failed", "error"}, kind) {
-				responseModel, tier, tokens, _ := readCustomUsage(frame.body, false)
+			if pending != nil {
+				responseModel, tier, tokens := readCustomUsage(frame.body, false)
 				if tokens != nil {
 					cost := estimateCost("custom", cmp.Or(responseModel, pending.Model), tier, *tokens, pending.At)
 					pending.Tokens, pending.Cost = tokens, &cost
 				}
-				status, code := 200, ""
-				if kind == "response.failed" || kind == "error" {
-					status, code = 502, "custom_upstream_error"
-				}
-				// An error event refuses the turn, as an HTTP error status does,
-				// so it is not counted as usage unless it reports some.
-				if kind == "error" {
-					if value, ok := event["status"].(float64); ok && value >= 400 && value <= 599 {
-						status = int(value)
+				if state := customResponseStatus(event); state != "" {
+					errorCode, status := "", 200
+					if state == "failed" {
+						status, errorCode = 502, "custom_upstream_error"
 					}
-					if tokens == nil {
-						pending.Tokens, pending.Cost = nil, nil
+					if str(event["type"]) == "error" {
+						status = 502
+						if value, ok := event["status"].(float64); ok && value >= 400 && value <= 599 {
+							status = int(value)
+						}
 					}
+					finish(status, state, errorCode)
 				}
-				finish(status, code)
 			}
 			if customWebsocketWrite(downstream, frame.body) != nil {
 				return
@@ -284,7 +354,7 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, keyID string) {
 				return
 			}
 			if upstream.WriteControl(websocket.PingMessage, nil, deadline) != nil {
-				finish(502, "custom_upstream_transport")
+				finish(502, "incomplete", "custom_upstream_transport")
 				return
 			}
 		case <-c.Request.Context().Done():

@@ -54,6 +54,10 @@ func TestRestrictedKeyCooldownKeepsResetTime(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	limited := &limitedExecutor{}
+	app.executorOverride = func(string, core.ProviderExecutor) core.ProviderExecutor {
+		return limited
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- svc.Run(ctx) }()
@@ -67,8 +71,6 @@ func TestRestrictedKeyCooldownKeepsResetTime(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	time.Sleep(250 * time.Millisecond)
-	app.core.RegisterExecutor(&limitedExecutor{})
 	request := func(method, path, token, body string) (int, string) {
 		t.Helper()
 		r, _ := http.NewRequest(method, root+path, strings.NewReader(body))

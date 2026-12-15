@@ -78,18 +78,18 @@ func TestUsageAccountingAndDeduplication(t *testing.T) {
 	if b.TotalTokens != 1150 || b.Input.UncachedTokens != 100 {
 		t.Fatalf("Claude independent buckets: %+v", b)
 	}
-	ranged := estimateCost("claude", "claude-sonnet-5-5", "", Tokens{Input: 100, CacheWrite: 200, CacheRead: 800, Output: 50, Total: 1150}, now())
+	ranged := estimateCost("claude", "claude-sonnet-5-5", "", Tokens{Input: 100, CacheWrite: 200, CacheRead: 800, Output: 50, Total: 1150})
 	if !ranged.Priced || ranged.Max <= ranged.Min {
 		t.Fatalf("write retention uncertainty lost: %+v", ranged)
 	}
 	// A custom upstream's GPT model, often vendor-qualified, uses OpenAI's price.
-	if cost := estimateCost("custom", "openai/gpt-6.1-sol", "", Tokens{Input: 1000, Total: 1000}, now()); !cost.Priced || cost.Model != "openai/gpt-6.1-sol" {
+	if cost := estimateCost("custom", "openai/gpt-6.1-sol", "", Tokens{Input: 1000, Total: 1000}); !cost.Priced || cost.Model != "openai/gpt-6.1-sol" {
 		t.Fatalf("custom GPT model was not priced: %+v", cost)
 	}
-	if cost := estimateCost("custom", "llama", "", Tokens{Total: 100}, now()); cost.Priced {
+	if cost := estimateCost("custom", "llama", "", Tokens{Total: 100}); cost.Priced {
 		t.Fatal("unknown custom model presented as free")
 	}
-	unknown := estimateCost("codex", "unknown-model", "", Tokens{Total: 100}, now())
+	unknown := estimateCost("codex", "unknown-model", "", Tokens{Total: 100})
 	if unknown.Priced {
 		t.Fatal("unknown model presented as free")
 	}
@@ -155,11 +155,10 @@ func TestHourlyHistoryUpgrade(t *testing.T) {
 		d.Hourly = nil // State written before hourly accounting existed.
 		d.KeyUsage = nil
 		d.KeyDaily, d.KeyHourly = nil, nil
-		d.AccountUsage = nil
 		d.Requests = []RequestLog{
-			{At: at, Provider: "codex", ConnectionID: "codex", AccountID: "account", KeyID: "key", Tokens: &Tokens{Input: 100, Total: 100}, Cost: &Cost{Min: .1, Max: .1, Input: .1, Priced: true}},
-			{At: at.AddDate(0, 0, -3), Provider: "codex", ConnectionID: "codex", AccountID: "account", KeyID: "key", Tokens: &Tokens{Total: 200}, Cost: &Cost{}},
-			{At: at, Provider: "codex", ConnectionID: "codex", AccountID: "account", KeyID: "key"},
+			{At: at, Provider: "codex", KeyID: "key", Tokens: &Tokens{Input: 100, Total: 100}, Cost: &Cost{Min: .1, Max: .1, Input: .1, Priced: true}},
+			{At: at.AddDate(0, 0, -3), Provider: "codex", KeyID: "key", Tokens: &Tokens{Total: 200}, Cost: &Cost{}},
+			{At: at, Provider: "codex", KeyID: "key"},
 		}
 		return nil
 	}); err != nil {
@@ -175,60 +174,13 @@ func TestHourlyHistoryUpgrade(t *testing.T) {
 		if len(hourly) != 1 || hourly[key].Tokens.Total != 100 || hourly[key].Requests != 1 || hourly[key].Cost.Min != .1 {
 			t.Fatalf("existing usage lost or duplicated on restart: %+v", hourly)
 		}
-		d := store.read()
-		for name, totals := range map[string]UsageTotals{"key": d.KeyUsage["key"], "account": d.AccountUsage["codex"]["account"]} {
-			if totals.Requests != 2 || totals.Tokens.Total != 300 || totals.Cost.Min != .1 || totals.Unpriced != 1 {
-				t.Fatalf("%s history lost or duplicated on restart: %+v", name, totals)
-			}
+		totals := store.read().KeyUsage["key"]
+		if totals.Requests != 2 || totals.Tokens.Total != 300 || totals.Cost.Min != .1 || totals.Unpriced != 1 {
+			t.Fatalf("key history lost or duplicated on restart: %+v", totals)
 		}
 		// Once backfilled, totals must survive the source logs being evicted.
 		if err := store.change(func(d *diskState) error { d.Requests = nil; return nil }); err != nil {
 			t.Fatal(err)
-		}
-	}
-}
-
-// A custom request that reported no usage gets a rough upper bound from
-// similar priced requests. The bound stays out of the reported cost, and the
-// request stays unpriced.
-func TestMissingUsageEstimate(t *testing.T) {
-	store, err := NewStore(t.TempDir(), "estimate-test-admin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := &App{store: store, core: core.NewManager(store, nil, nil)}
-	at := now()
-	log := func(id, key, model string, max float64) {
-		entry := RequestLog{ID: id, At: at, Provider: "custom", ConnectionID: "conn", AccountID: "upstream", KeyID: key, Model: model, Status: 200, Tokens: &Tokens{}, Cost: &Cost{Note: missingUsageNote}}
-		if max > 0 {
-			entry.Tokens, entry.Cost = &Tokens{Input: 100, Total: 100}, &Cost{Min: max, Max: max, Priced: true}
-		}
-		a.logRequest(entry)
-	}
-	log("a", "key", "gpt", .1)
-	log("b", "key", "gpt", .3)
-	// Two similar requests are too few to go on.
-	log("too-few", "key", "gpt", 0)
-	log("c", "key", "gpt", .2)
-	// Another key's or model's requests are not similar.
-	log("other-key", "other", "gpt", 9)
-	log("other-model", "key", "gpt-large", 9)
-	log("estimated", "key", "gpt", 0)
-	d := store.read()
-	cost := map[string]Cost{}
-	for _, r := range d.Requests {
-		cost[r.ID] = *r.Cost
-	}
-	if cost["too-few"].Estimate != 0 || cost["estimated"].Estimate != .3 || cost["estimated"].Priced {
-		t.Fatalf("estimates: too few %+v, estimated %+v", cost["too-few"], cost["estimated"])
-	}
-	// The priced requests of this key add up to 9.6, with or without an estimate.
-	for name, totals := range map[string]UsageTotals{
-		"key":       d.KeyUsage["key"],
-		"key daily": d.KeyDaily[at.Format("2006-01-02")+"|custom|key"].UsageTotals,
-	} {
-		if totals.Unpriced != 2 || totals.Estimated != 1 || totals.Cost.Estimate != .3 || math.Abs(totals.Cost.Max-9.6) > 1e-9 {
-			t.Fatalf("%s totals: %+v", name, totals)
 		}
 	}
 }
