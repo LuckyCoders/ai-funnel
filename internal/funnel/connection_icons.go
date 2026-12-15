@@ -73,7 +73,7 @@ func (a *App) refreshConnectionIcon(id string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	checkedAt := now()
-	icon, lookupErr := findConnectionIcon(ctx, conn.BaseURL)
+	icon, lookupErr := a.findConnectionIcon(ctx, conn.BaseURL)
 	err := a.store.change(func(state *diskState) error {
 		current, ok := state.Connections[id]
 		if !ok || current.BaseURL != conn.BaseURL || current.IconVersion != conn.IconVersion ||
@@ -94,7 +94,7 @@ func (a *App) refreshConnectionIcon(id string) error {
 	return lookupErr
 }
 
-func findConnectionIcon(ctx context.Context, baseURL string) ([]byte, error) {
+func (a *App) findConnectionIcon(ctx context.Context, baseURL string) ([]byte, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
 		return nil, err
@@ -142,6 +142,10 @@ func findConnectionIcon(ctx context.Context, baseURL string) ([]byte, error) {
 		}
 		return nil
 	}}
+	return a.lookupDomainIcons(ctx, client, domains)
+}
+
+func (a *App) lookupDomainIcons(ctx context.Context, client *http.Client, domains []string) ([]byte, error) {
 	for _, domain := range domains {
 		domainCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		origin := &url.URL{Scheme: "https", Host: domain}
@@ -160,6 +164,16 @@ func findConnectionIcon(ctx context.Context, baseURL string) ([]byte, error) {
 			}
 		}
 		cancel()
+	}
+	if a.GoogleIconFallback {
+		for _, domain := range domains {
+			endpoint := "https://www.google.com/s2/favicons?sz=128&alt=404&domain=" + url.QueryEscape(domain)
+			if data, err := fetchIconResource(ctx, client, endpoint); err == nil {
+				if icon, err := normalizeIcon(data); err == nil {
+					return icon, nil
+				}
+			}
+		}
 	}
 	return nil, fmt.Errorf("no suitable icon found")
 }

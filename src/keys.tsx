@@ -160,7 +160,11 @@ export function KeyManager({
                           aria-label={label}
                           title={label}
                         >
-                          <ProviderIcon provider={connection.provider} small />
+                          <ProviderIcon
+                            provider={connection.provider}
+                            iconUrl={connection.iconUrl}
+                            small
+                          />
                           <span className="tabular-nums">
                             {all ? "*" : count}
                           </span>

@@ -6,6 +6,8 @@ services:
       - "127.0.0.1:4310:4310"
     environment:
       PUBLIC_URL: ${PUBLIC_URL:-}
+      AUTO_FETCH_ICONS: ${AUTO_FETCH_ICONS:-0}
+      GOOGLE_ICON_FALLBACK: ${GOOGLE_ICON_FALLBACK:-0}
     volumes:
       - funnel-data:/app/data
 

@@ -7,8 +7,11 @@ import (
 	"encoding/binary"
 	"image"
 	"image/png"
+	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"net/url"
@@ -76,7 +79,8 @@ func TestConnectionIconNormalization(test *testing.T) {
 		}
 	}
 	for _, address := range []string{"http://localhost/v1", "http://127.0.0.1/v1", "http://[::1]/v1"} {
-		if _, err := findConnectionIcon(context.Background(), address); err == nil {
+		app := &App{GoogleIconFallback: true}
+		if _, err := app.findConnectionIcon(context.Background(), address); err == nil {
 			test.Fatalf("private icon lookup: %s", address)
 		}
 	}
@@ -142,4 +146,94 @@ func TestConnectionIconCacheRequiresDashboardAndSurvivesRestart(test *testing.T)
 	if response.Code != 200 || !bytes.Equal(response.Body.Bytes(), raster.Bytes()) || response.Header().Get("Cache-Control") != "private, max-age=86400" {
 		test.Fatalf("cached icon: %d %s", response.Code, response.Header())
 	}
+}
+
+func TestConnectionIconFallback(test *testing.T) {
+	var raster bytes.Buffer
+	encode := func(size int) {
+		raster.Reset()
+		if err := png.Encode(&raster, image.NewRGBA(image.Rect(0, 0, size, size))); err != nil {
+			test.Fatal(err)
+		}
+	}
+	encode(128)
+	domains := []string{"api.example.org", "example.org"}
+	direct, googleCalls, status := false, 0, 200
+	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		code := 404
+		if request.URL.Host == "www.google.com" {
+			googleCalls++
+			query := request.URL.Query()
+			if request.URL.Path != "/s2/favicons" || query.Get("alt") != "404" || query.Get("domain") != domains[(googleCalls-1)%2] || request.Header.Get("Authorization") != "" {
+				test.Fatal(request.URL)
+			}
+			code = status
+		} else if direct && request.URL.Host == domains[1] && request.URL.Path == "/favicon.ico" {
+			code = 200
+		}
+		return &http.Response{StatusCode: code, Body: io.NopCloser(bytes.NewReader(raster.Bytes()))}, nil
+	})}
+	app := &App{}
+	lookup := func() error { _, err := app.lookupDomainIcons(context.Background(), client, domains); return err }
+	if lookup() == nil || googleCalls != 0 {
+		test.Fatal("unexpected third-party lookup by default")
+	}
+	app.GoogleIconFallback = true
+	direct = true
+	if lookup() != nil || googleCalls != 0 {
+		test.Fatal("direct site icon should win")
+	}
+	direct = false
+	status = 404
+	if lookup() == nil || googleCalls != 2 {
+		test.Fatal("404 PNG accepted")
+	}
+	status = 200
+	encode(16)
+	if lookup() == nil || googleCalls != 4 {
+		test.Fatal("undersized placeholder accepted")
+	}
+	encode(128)
+	if err := lookup(); err != nil || googleCalls != 5 {
+		test.Fatalf("fallback: %v", err)
+	}
+}
+
+func TestConnectionIconAutoFetch(test *testing.T) {
+	store, err := NewStore(test.TempDir(), "icon-test-dashboard-key")
+	if err != nil {
+		test.Fatal(err)
+	}
+	app := &App{store: store}
+	address := "https://127.0.0.1/v1"
+	models := []string{"example"}
+	create := func() {
+		writer := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(writer)
+		app.createCustomConnection(ctx, customSettings{BaseURL: &address, Models: &models}, "sk-test")
+		if writer.Code != 201 {
+			test.Fatalf("create: %d %s", writer.Code, writer.Body.String())
+		}
+	}
+	create()
+	var first string
+	for id := range store.read().Connections {
+		first = id
+	}
+	app.AutoFetchIcons = true
+	create()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		connections := store.read().Connections
+		if connections[first].IconCheckedAt != nil {
+			test.Fatal("automatic lookup ran without opt-in")
+		}
+		for id, connection := range connections {
+			if id != first && connection.IconCheckedAt != nil {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	test.Fatal("background lookup did not run")
 }

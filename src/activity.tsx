@@ -445,7 +445,18 @@ export function ActivityLog({
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-2">
-                        {provider && <ProviderIcon provider={provider} small />}
+                        {provider && (
+                          <ProviderIcon
+                            provider={provider}
+                            iconUrl={
+                              connections.find(
+                                (connection) =>
+                                  connection.id === r.connectionId,
+                              )?.iconUrl
+                            }
+                            small
+                          />
+                        )}
                         <p className="max-w-48 truncate">
                           <PrivateText>{accountName(r)}</PrivateText>
                         </p>

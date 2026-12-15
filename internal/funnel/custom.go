@@ -241,6 +241,9 @@ func (a *App) createCustomConnection(c *gin.Context, settings customSettings, ap
 	public := publicCustomConnection(conn)
 	if a.save(c, func(d *diskState) error { d.Connections[conn.ID] = conn; return nil }) {
 		c.JSON(201, public)
+		if a.AutoFetchIcons {
+			go a.refreshConnectionIcon(conn.ID)
+		}
 	}
 }
 

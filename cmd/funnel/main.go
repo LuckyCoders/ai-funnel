@@ -53,6 +53,8 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
+	app.AutoFetchIcons = os.Getenv("AUTO_FETCH_ICONS") == "1"
+	app.GoogleIconFallback = os.Getenv("GOOGLE_ICON_FALLBACK") == "1"
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {

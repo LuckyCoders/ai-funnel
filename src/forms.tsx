@@ -655,7 +655,11 @@ export function KeyForm({
                           </FieldDescription>
                         )}
                       </FieldContent>
-                      <ProviderIcon provider={c.provider} small />
+                      <ProviderIcon
+                        provider={c.provider}
+                        iconUrl={c.iconUrl}
+                        small
+                      />
                     </Field>
                     {grant && (
                       <FieldGroup className={cn("gap-4", inline && "pl-7")}>
@@ -1032,7 +1036,7 @@ export function ConnectionDetails({
         </TabsContent>
         <TabsContent value="setup" className="flex flex-col gap-6 pt-4">
           <div className="flex items-center gap-3">
-            <ProviderIcon provider={c.provider} />
+            <ProviderIcon provider={c.provider} iconUrl={c.iconUrl} />
             <div>
               <p className="font-medium">{providerNames[c.provider]}</p>
               <p className="text-sm text-muted-foreground">

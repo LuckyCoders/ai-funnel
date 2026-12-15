@@ -110,4 +110,9 @@ Claude resets use Claude's own endpoints through `api-call`, so a hub client can
 
 ## Custom connection icons
 
-Use **Refresh icon** in the connection editor to look up an icon over HTTPS. This is an explicit server-side request to public sites, not an inference request. It does not send your API key, and it does not use a third-party favicon service. The dashboard serves a cached PNG. A failed refresh keeps the previous image.
+Use **Refresh icon** in the connection editor to look up an icon over HTTPS. The server checks the public host and its registrable domain without sending your API key. The dashboard serves a cached PNG in Usage, Activity, connection forms and key settings. A failed refresh keeps the previous image.
+
+Two independent server options are off by default:
+
+- `AUTO_FETCH_ICONS=1` starts a background lookup when you create a custom connection. Existing connections are not scanned.
+- `GOOGLE_ICON_FALLBACK=1` allows manual and automatic lookups to try Google S2 only after direct lookup fails. This discloses the hostname and potentially the registrable domain to Google, not the base URL path, query or credentials.
