@@ -13,16 +13,10 @@ import { providerNames, type Provider } from "./types";
 import { PrivateText, usePrivacy } from "./privacy";
 import { Dialog, ErrorMessage, ProviderIcon } from "./ui";
 import { PlanBadge } from "./accounts";
-import {
-  compact,
-  costLabel,
-  money,
-  TokenBreakdown,
-  withEstimate,
-} from "./metrics";
+import { compact, costLabel, money, TokenBreakdown } from "./metrics";
+import { requestCostForDisplay } from "./usage-data.ts";
 import {
   activityColumns,
-  useEstimates,
   useHourCycle,
   usePreferences,
   type ActivityColumn,
@@ -77,7 +71,6 @@ interface Option {
 }
 const duration = (ms?: number) =>
   !ms ? "-" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
-// Only a model list request or a WebSocket that never opened names no model.
 const requested = (r: RequestLog) =>
   r.model || (r.transport === "WS" ? "WebSocket connect" : "Model discovery");
 // A request that produced no output, such as model discovery, has no speed.
@@ -90,22 +83,21 @@ const speed = (r: RequestLog) =>
         ((r.durationMs - (r.ttftMs ?? 0)) / 1000)
       ).toFixed(1)
     : "-";
-// An estimate is an upper bound, not a best guess, so it rounds up to the
-// digits shown.
-const atMost = (bound: number) => {
-  if (bound < 0.0001) return money(bound);
-  const unit = bound < 0.01 ? 10000 : 100;
-  return `≤${money(Math.ceil(bound * unit - 1e-9) / unit)}`;
-};
 // One figure for the table; the full range lives in the details dialog.
-const costSummary = (cost?: Cost) =>
-  !cost?.priced
+const costSummary = (cost: Cost) =>
+  !cost.priced
     ? "Unpriced"
-    : cost.estimate
-      ? atMost(cost.max)
-      : cost.max - cost.min <= 0.00001
-        ? money(cost.min)
-        : `≈${money((cost.min + cost.max) / 2)}`;
+    : !cost.estimated && cost.max - cost.min <= 0.00001
+      ? money(cost.min)
+      : `≈${money((cost.min + cost.max) / 2)}`;
+const responseStatusLabel = (r: RequestLog) =>
+  r.responseStatus === "incomplete"
+    ? "Incomplete response"
+    : r.responseStatus === "failed"
+      ? "Failed response"
+      : r.responseStatus === "completed"
+        ? "Completed"
+        : "Unknown";
 const dayLabel = (at: string) => {
   const date = new Date(at);
   const today = new Date();
@@ -131,8 +123,10 @@ export function ActivityLog({
   refreshId?: string;
 }) {
   const hourCycle = useHourCycle();
-  const estimates = useEstimates();
   const columns = usePreferences((state) => state.columns);
+  const includeEstimatedUsage = usePreferences(
+    (state) => state.includeEstimatedUsage,
+  );
   const setColumns = usePreferences((state) => state.setColumns);
   const [params, setParams] = useSearchParams();
   const show = (column: ActivityColumn) => columns.includes(column);
@@ -418,9 +412,12 @@ export function ActivityLog({
           <TableBody>
             {result.items.map((r, index) => {
               const day = dayLabel(r.at);
-              const failed = r.status >= 400;
+              const failed =
+                r.status >= 400 ||
+                r.responseStatus === "incomplete" ||
+                r.responseStatus === "failed";
               const provider = providerOf(r);
-              const cost = withEstimate(r.cost, estimates);
+              const cost = requestCostForDisplay(r, includeEstimatedUsage);
               return (
                 <Fragment key={r.id}>
                   {(index === 0 ||
@@ -491,7 +488,14 @@ export function ActivityLog({
                     ) : (
                       <>
                         <TableCell className="text-right tabular-nums">
-                          <p>{r.tokens ? compact(r.tokens.total) : "-"}</p>
+                          <p>
+                            {r.tokens
+                              ? compact(r.tokens.total)
+                              : r.responseStatus === "incomplete" ||
+                                  r.responseStatus === "failed"
+                                ? responseStatusLabel(r)
+                                : "-"}
+                          </p>
                           {!!r.tokens?.cacheRead && (
                             <p className="text-xs text-muted-foreground">
                               {compact(r.tokens.cacheRead)} cached
@@ -510,9 +514,18 @@ export function ActivityLog({
                         )}
                         <TableCell
                           className="text-right tabular-nums"
-                          title={r.tokens ? costLabel(cost) : undefined}
+                          title={
+                            cost
+                              ? costLabel(cost)
+                              : "Excluded from confirmed usage"
+                          }
                         >
-                          {r.tokens ? costSummary(cost) : "-"}
+                          {cost
+                            ? costSummary(cost)
+                            : r.responseStatus === "incomplete" ||
+                                r.responseStatus === "failed"
+                              ? "Unavailable"
+                              : "-"}
                         </TableCell>
                       </>
                     )}
@@ -675,7 +688,10 @@ function RequestDetails({
   onClose: () => void;
 }) {
   const hourCycle = useHourCycle();
-  const estimates = useEstimates();
+  const includeEstimatedUsage = usePreferences(
+    (state) => state.includeEstimatedUsage,
+  );
+  const cost = requestCostForDisplay(r, includeEstimatedUsage);
   const sections: [string, [string, ReactNode][]][] = [
     [
       "Request",
@@ -688,6 +704,7 @@ function RequestDetails({
             ? `${r.status}${r.errorCode ? ` ${r.errorCode}` : ""}`
             : `${r.status} OK`,
         ],
+        ["Response", responseStatusLabel(r)],
       ],
     ],
     [
@@ -718,8 +735,12 @@ function RequestDetails({
         ["Time to first token", duration(r.ttftMs)],
         ["Output speed", speed(r) === "-" ? "-" : `${speed(r)} tok/s`],
         [
-          "Estimated API cost",
-          r.tokens ? costLabel(withEstimate(r.cost, estimates)) : "-",
+          "API-equivalent cost",
+          cost
+            ? costLabel(cost)
+            : r.tokens
+              ? "Excluded from confirmed usage"
+              : "-",
         ],
       ],
     ],

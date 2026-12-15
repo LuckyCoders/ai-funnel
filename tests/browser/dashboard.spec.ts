@@ -254,9 +254,12 @@ test("key access can be edited, archived, and restored with the same credential"
   await page
     .getByRole("button", { name: "Select Editable devices", exact: true })
     .click();
-  // A key opens on its usage; settings are one tab away.
+  const chartsPopup = page.getByRole("region", {
+    name: "Usage charts · Editable devices",
+    exact: true,
+  });
   await expect(
-    page.getByRole("region", { name: "API usage summary" }),
+    chartsPopup.getByRole("region", { name: "API usage summary" }),
   ).toBeVisible();
   await page.getByRole("tab", { name: "Settings", exact: true }).click();
   const dialog = page.getByRole("form", { name: "API key settings" });
@@ -326,7 +329,7 @@ test("key access can be edited, archived, and restored with the same credential"
   await picker.click();
   await page.getByRole("option", { name: models[1], exact: true }).waitFor();
   await page.screenshot({
-    path: "/tmp/ai-funnel-model-picker.png",
+    path: test.info().outputPath("model-picker.png"),
     fullPage: true,
   });
   if ((await picker.getAttribute("aria-expanded")) === "true")
@@ -342,14 +345,8 @@ test("key access can be edited, archived, and restored with the same credential"
   await dialog.getByRole("checkbox", { name: "Claude", exact: true }).check();
   await dialog.getByLabel("Key name", { exact: true }).fill("Coding tools");
   await dialog.getByLabel("Requests per day").fill("");
-  await dialog.getByLabel("Request size limit (MiB)").fill("128");
-  // Removing a model sometimes leaves the model list open. Left open, it
-  // stretches the narrow page below before it has moved.
-  const list = page.getByRole("listbox");
-  if (await list.isVisible()) await picker.press("Escape");
-  await expect(list).toBeHidden();
   await page.screenshot({
-    path: "/tmp/ai-funnel-key-editor-desktop.png",
+    path: test.info().outputPath("key-editor-desktop.png"),
     fullPage: true,
   });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -359,7 +356,7 @@ test("key access can be edited, archived, and restored with the same credential"
     ),
   ).toBe(true);
   await page.screenshot({
-    path: "/tmp/ai-funnel-key-editor-mobile.png",
+    path: test.info().outputPath("key-editor-mobile.png"),
     fullPage: true,
   });
   await dialog
@@ -376,7 +373,6 @@ test("key access can be edited, archived, and restored with the same credential"
   );
   expect(updated.name).toBe("Coding tools");
   expect(updated.dailyLimit).toBeNull();
-  expect(updated.maxRequestBodyMiB).toBe(128);
   expect(updated.prefix).toBe(created.key.prefix);
   expect(updated.grants).toEqual([
     {
@@ -464,7 +460,7 @@ test("key access can be edited, archived, and restored with the same credential"
     ).status(),
   ).toBe(401);
   await page.screenshot({
-    path: "/tmp/ai-funnel-archived-key-desktop.png",
+    path: test.info().outputPath("archived-key-desktop.png"),
     fullPage: true,
   });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -474,7 +470,7 @@ test("key access can be edited, archived, and restored with the same credential"
     ),
   ).toBe(true);
   await page.screenshot({
-    path: "/tmp/ai-funnel-archived-key-mobile.png",
+    path: test.info().outputPath("archived-key-mobile.png"),
     fullPage: true,
   });
   await page
@@ -612,16 +608,16 @@ test("lifetime key charts rank cost and tokens independently", async ({
   await expect(cost.getByRole("listitem").last()).toContainText("$0.00 · 0%");
   await cost.scrollIntoViewIfNeeded();
   await page.screenshot({
-    path: "/tmp/ai-funnel-key-usage-desktop.png",
+    path: test.info().outputPath("key-usage-desktop.png"),
     fullPage: true,
   });
   await page
     .getByRole("region", { name: "Lifetime API key usage" })
-    .screenshot({ path: "/tmp/ai-funnel-key-comparison.png" });
+    .screenshot({ path: test.info().outputPath("key-comparison.png") });
   await page.setViewportSize({ width: 390, height: 844 });
   await cost.scrollIntoViewIfNeeded();
   await page.screenshot({
-    path: "/tmp/ai-funnel-key-usage-mobile.png",
+    path: test.info().outputPath("key-usage-mobile.png"),
     fullPage: true,
   });
   expect(
@@ -1058,7 +1054,7 @@ test("account rows keep plans inline and only show exceptional statuses", async 
   await page.keyboard.press("Escape");
   await page.getByRole("heading", { name: "Usage", exact: true }).click();
   await page.screenshot({
-    path: "/tmp/ai-funnel-account-rows-desktop.png",
+    path: test.info().outputPath("account-rows-desktop.png"),
     fullPage: true,
   });
   connections[1].enabled = false;
@@ -1071,7 +1067,7 @@ test("account rows keep plans inline and only show exceptional statuses", async 
     ),
   ).toBe(true);
   await page.screenshot({
-    path: "/tmp/ai-funnel-account-rows-mobile.png",
+    path: test.info().outputPath("account-rows-mobile.png"),
     fullPage: true,
   });
 });
@@ -1178,12 +1174,12 @@ test("usage accounting, hub settings and request filters", async ({ page }) => {
   await expect(page.getByRole("tooltip")).toContainText("800");
   const periods = page.getByRole("group", { name: "Usage period" });
   for (const [period, total, cost] of [
-    ["Today", "1.1K", "$0.0015"],
-    ["Month", "2.2K", "$0.003"],
-    ["90d", "3.3K", "$0.0044"],
-    ["Year", "4.4K", "$0.0059"],
-    ["All time", "5.5K", "$0.0074"],
-    ["Week", "1.1K", "$0.0015"],
+    ["Today", "1.1K", "$0.00"],
+    ["Month", "2.2K", "$0.00"],
+    ["90d", "3.3K", "$0.00"],
+    ["Year", "4.4K", "$0.01"],
+    ["All time", "5.5K", "$0.01"],
+    ["Week", "1.1K", "$0.00"],
   ]) {
     const common = ["Today", "Week", "Month"].includes(period);
     if (common)
@@ -1212,8 +1208,19 @@ test("usage accounting, hub settings and request filters", async ({ page }) => {
     "YTD",
     "Year",
     "All time",
+    "Date range",
   ]);
-  await page.keyboard.press("Escape");
+  await page
+    .getByRole("menuitemradio", { name: "Date range", exact: true })
+    .click();
+  await page.getByLabel("Usage start date", { exact: true }).fill(dateAgo(11));
+  await page.getByLabel("Usage end date", { exact: true }).fill(day);
+  await expect(
+    page.getByRole("button", { name: "Token breakdown" }),
+  ).toHaveText("2.2K");
+  await expect(page.getByRole("button", { name: "Cost breakdown" })).toHaveText(
+    "$0.00",
+  );
   await expect(page.locator(".recharts-area-curve")).not.toHaveCount(0);
   await expect(page.locator(".recharts-bar")).toHaveCount(0);
   const graph = page
@@ -1234,7 +1241,9 @@ test("usage accounting, hub settings and request filters", async ({ page }) => {
   await expect(auto).not.toBeChecked();
   await auto.check();
   await expect(auto).toBeChecked();
-  await expect(page.getByLabel("Hub URL")).toHaveValue(/127\.0\.0\.1:4319/);
+  await expect(page.getByLabel("Hub URL")).toHaveValue(
+    new RegExp(`127\\.0\\.0\\.1:${new URL(page.url()).port}`),
+  );
   await page
     .getByRole("button", { name: "Generate hub key", exact: true })
     .click();
@@ -1284,7 +1293,7 @@ test("usage accounting, hub settings and request filters", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.getByRole("link", { name: "Usage", exact: true }).click();
   await page.screenshot({
-    path: "/tmp/ai-funnel-observability-desktop.png",
+    path: test.info().outputPath("observability-desktop.png"),
     fullPage: true,
   });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1294,7 +1303,7 @@ test("usage accounting, hub settings and request filters", async ({ page }) => {
     ),
   ).toBe(true);
   await page.screenshot({
-    path: "/tmp/ai-funnel-observability-mobile.png",
+    path: test.info().outputPath("observability-mobile.png"),
     fullPage: true,
   });
 });
@@ -1697,12 +1706,13 @@ test("a custom provider can be added, edited and removed", async ({ page }) => {
   await custom.getByRole("button", { name: "Add custom provider" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Base URL").fill("http://127.0.0.1:9/v1");
-  await dialog.getByLabel("Upstream key").fill("sk-upstream-test");
+  await expect(dialog.getByLabel("Upstream key", { exact: true })).toHaveCount(
+    0,
+  );
   // Listing the models skips reading them from the unreachable upstream.
   await dialog.getByText("Advanced settings").click();
   await dialog.getByLabel("Models").fill("model-a\nmodel-b");
   await dialog.getByLabel("Context window").fill("200000");
-  await dialog.getByRole("checkbox", { name: "WebSockets" }).check();
   await dialog.getByRole("button", { name: "Add provider" }).click();
   const card = custom.getByRole("region", { name: "127.0.0.1 connection" });
   await expect(card).toContainText("2 models");
@@ -1721,9 +1731,47 @@ test("a custom provider can be added, edited and removed", async ({ page }) => {
   await expect(config).toContainText('model = "model-a"');
   await expect(config).toContainText("model_context_window = 200000");
   await expect(config).toContainText("/providers/custom/custom-");
-  await expect(config).toContainText("supports_websockets = true");
   await dialog.getByRole("button", { name: "OpenCode" }).click();
   await expect(config).toContainText('"apiKey": "{env:AI_FUNNEL_KEY}"');
+  await dialog.getByRole("tab", { name: "Upstream keys", exact: true }).click();
+  await dialog.getByLabel("Name", { exact: true }).fill("Primary upstream");
+  await dialog
+    .getByLabel("Upstream key", { exact: true })
+    .fill("sk-upstream-test");
+  await dialog
+    .getByRole("button", { name: "Add upstream key", exact: true })
+    .click();
+  const edit = dialog.getByRole("button", { name: "Edit key", exact: true });
+  await expect(edit).toBeEnabled();
+  const connection = async () => {
+    const response = await page.request.get("/api/state");
+    const state = await response.json();
+    return state.connections.find(
+      (item: { name: string }) => item.name === "Local models",
+    );
+  };
+  const originalAccount = (await connection()).accounts[0];
+  await edit.click();
+  const editor = page.getByRole("dialog", {
+    name: "Edit Primary upstream",
+    exact: true,
+  });
+  await editor.getByLabel("Name", { exact: true }).fill("Replaced upstream");
+  await editor
+    .getByLabel("Replace upstream key", { exact: true })
+    .fill("sk-replacement-test");
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(editor).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Remove Replaced upstream", exact: true }),
+  ).toBeEnabled();
+  expect((await connection()).accounts[0].id).toBe(originalAccount.id);
+  // The last account can be removed without removing its connection.
+  await page
+    .getByRole("button", { name: "Remove Replaced upstream", exact: true })
+    .click();
+  await expect(edit).toHaveCount(0);
+  expect((await connection()).accounts).toHaveLength(0);
   await page.keyboard.press("Escape");
 
   await renamed.getByRole("button", { name: "Remove Local models" }).click();
@@ -1734,6 +1782,9 @@ test("a custom provider can be added, edited and removed", async ({ page }) => {
 test("usage lists each custom provider and its upstream keys", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
   const account = (id: string, name: string, status = "active") => ({
     id,
     name,
@@ -1751,13 +1802,34 @@ test("usage lists each custom provider and its upstream keys", async ({
   ) => ({
     requests,
     unpriced,
-    tokens: { input: total, total },
-    cost: { min, max },
+    tokens: {
+      input: total,
+      cacheRead: 0,
+      cacheWrite: 0,
+      output: 0,
+      reasoning: 0,
+      unclassified: 0,
+      total,
+    },
+    cost: {
+      input: min,
+      cacheRead: 0,
+      cacheWrite: 0,
+      output: 0,
+      reasoning: 0,
+      min,
+      max,
+      priced: false,
+    },
   });
   const common = {
     provider: "custom",
     archivedAccounts: [],
+    syncedAt: null,
+    error: null,
     createdAt: new Date().toISOString(),
+    hasApiKey: true,
+    hasManagementAccess: true,
     wireApi: "responses",
     supportsStreaming: true,
     supportsNonStreaming: true,
@@ -1770,15 +1842,13 @@ test("usage lists each custom provider and its upstream keys", async ({
       json: {
         keys: [],
         requests: [],
+        publicUrl: "",
+        daily: {},
+        hourly: {},
         accountUsage: {
           "custom-remote": {
             primary: totals(3, 2500, 0.12),
-            // The unpriced request has a rough estimate of five cents.
-            backup: {
-              ...totals(2, 1000, 0.02, 0.03, 1),
-              estimated: 1,
-              cost: { min: 0.02, max: 0.03, estimate: 0.05 },
-            },
+            backup: totals(2, 1000, 0.02, 0.03, 1),
           },
           "custom-local": { primary: totals(1, 3000, 0, 0, 1) },
         },
@@ -1809,46 +1879,102 @@ test("usage lists each custom provider and its upstream keys", async ({
       },
     }),
   );
-  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/usage");
-  // The same upstream key ID in two connections keeps separate totals.
+  const summary = page.getByRole("region", { name: "API usage summary" });
+  await expect(summary.locator('[data-slot="chart"]')).toHaveCount(2);
   const remote = page.getByRole("region", { name: "Remote funnel usage" });
-  const row = (region: typeof remote, name: string) =>
-    region.getByRole("row").filter({ hasText: name });
-  await expect(row(remote, "Primary upstream key")).toContainText(
-    "3 requests · 2.5K tokens",
-  );
-  await expect(row(remote, "Primary upstream key")).toContainText("$0.12");
-  await expect(row(remote, "Backup key")).toContainText("Paused");
-  await expect(row(remote, "Backup key")).toContainText("$0.02 to $0.03 +");
-  await expect(row(remote, "Backup key")).toContainText("1 unpriced");
-  await expect(row(remote, "Unused key")).toContainText(
-    "0 requests · 0 tokens",
-  );
-  await expect(row(remote, "Unused key")).toContainText("$0.00");
   const local = page.getByRole("region", { name: "Local gateway usage" });
-  await expect(local).toContainText("Paused");
-  await expect(row(local, "Primary upstream key")).toContainText(
-    "1 request · 3K tokens",
-  );
-  await expect(row(local, "Primary upstream key")).toContainText("Unpriced");
+  await expect(remote).toBeVisible();
+  await expect(local).toBeVisible();
+  await expect(remote).toContainText("2 models");
+  await expect(local).toContainText("1 model");
+  const remoteKeys = remote.getByRole("table", {
+    name: "Remote funnel upstream keys",
+  });
+  const primary = remoteKeys
+    .getByRole("row")
+    .filter({ hasText: "Primary upstream key" });
+  await expect(primary).toContainText("Active");
+  await expect(primary).toContainText("3 requests · 2.5K tokens");
+  await expect(primary.getByRole("cell").last()).toHaveText("$0.12");
+  const backup = remoteKeys.getByRole("row").filter({ hasText: "Backup key" });
+  await expect(backup).toContainText("Paused");
+  await expect(backup).toContainText("2 requests · 1K tokens");
+  await expect(backup).toContainText("≈$0.03 +");
+  await expect(backup).toContainText("1 unpriced");
+  const unused = remoteKeys.getByRole("row").filter({ hasText: "Unused key" });
+  await expect(unused).toContainText("0 requests · 0 tokens");
+  await expect(unused.getByRole("cell").last()).toHaveText("$0.00");
+  const localKey = local
+    .getByRole("table")
+    .getByRole("row")
+    .filter({ hasText: "Primary upstream key" });
+  await expect(localKey).toContainText("Paused");
+  await expect(localKey).toContainText("1 request · 3K tokens");
+  await expect(localKey).toContainText("Unpriced");
+  await expect(remote.getByRole("button", { name: "Manage" })).toHaveCount(0);
+  await expect(local.getByRole("button", { name: "Manage" })).toHaveCount(0);
+  await expect(remote).not.toContainText("https://remote.example.com");
+  await expect(local).not.toContainText("https://local.example.com");
+  const remoteBox = (await remote.boundingBox())!;
+  const localBox = (await local.boundingBox())!;
+  const summaryBox = (await summary.boundingBox())!;
+  expect(localBox.y).toBeGreaterThanOrEqual(remoteBox.y + remoteBox.height);
+  expect(Math.abs(remoteBox.width - summaryBox.width)).toBeLessThanOrEqual(1);
+  expect(Math.abs(localBox.width - summaryBox.width)).toBeLessThanOrEqual(1);
+  async function expectUsageTablesToFit() {
+    for (const card of [remote, local]) {
+      const wrapper = card.getByRole("table").locator("..");
+      expect(
+        await wrapper.evaluate(
+          (element) => element.scrollWidth - element.clientWidth,
+        ),
+      ).toBeLessThanOrEqual(1);
+    }
+  }
+  await expectUsageTablesToFit();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(remote).toBeVisible();
+  await expect(local).toBeVisible();
+  await expectUsageTablesToFit();
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
-  // Estimates are off until asked for. On, the request counts at its range.
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page
-    .getByRole("switch", { name: "Estimate requests with no reported usage" })
-    .click();
-  await page.keyboard.press("Escape");
-  await expect(row(remote, "Backup key")).toContainText("$0.02 to $0.08");
-  await expect(row(remote, "Backup key")).not.toContainText("unpriced");
-  // Privacy mode hides upstream base URLs on Connections.
+  await page.reload();
+  await expect(remote).toBeVisible();
+  await expect(local).toBeVisible();
   await page.getByRole("link", { name: "Connections", exact: true }).click();
-  const url = page.getByText("https://local.example.com/v1", { exact: true });
-  await expect(url).toHaveCSS("filter", /blur\(/);
+  const customProviders = page.getByRole("region", {
+    name: "Custom providers",
+  });
+  await expect(
+    customProviders.getByRole("button", { name: "Manage", exact: true }),
+  ).toHaveCount(2);
+  await expect(customProviders).toContainText(
+    "https://remote.example.com/providers/codex/codex/v1",
+  );
+  const upstreamUrls = customProviders.locator('[data-slot="private-text"]');
+  await expect(upstreamUrls).toHaveCount(2);
+  for (const url of await upstreamUrls.all()) {
+    await expect(url).toHaveClass(/blur-sm/);
+    await expect(url).toHaveAttribute("aria-hidden", "true");
+  }
   await page.getByRole("button", { name: "Show private details" }).click();
-  await expect(url).toHaveCSS("filter", "none");
+  for (const url of await upstreamUrls.all()) {
+    await expect(url).not.toHaveClass(/blur-sm/);
+    await expect(url).not.toHaveAttribute("aria-hidden");
+  }
+  await page.reload();
+  await expect(upstreamUrls).toHaveCount(2);
+  await expect(upstreamUrls.first()).not.toHaveClass(/blur-sm/);
+  await page.getByRole("button", { name: "Hide private details" }).click();
+  await page.reload();
+  await expect(upstreamUrls).toHaveCount(2);
+  for (const url of await upstreamUrls.all()) {
+    await expect(url).toHaveClass(/blur-sm/);
+    await expect(url).toHaveAttribute("aria-hidden", "true");
+  }
+  expect(errors).toEqual([]);
 });

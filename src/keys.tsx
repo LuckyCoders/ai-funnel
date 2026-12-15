@@ -1,5 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { useEstimates, useHourCycle } from "./preferences.ts";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { useHourCycle, usePreferences } from "./preferences.ts";
+import { usageForDisplay } from "./usage-data.ts";
 import { HugeiconsIcon as Icon } from "@hugeicons/react";
 import {
   Add01Icon,
@@ -9,7 +10,7 @@ import {
   Key01Icon,
 } from "@hugeicons/core-free-icons";
 import type {
-  DailyUsage,
+  KeyBudgetPeriod,
   PublicConnection,
   PublicKey,
   Routing,
@@ -19,14 +20,15 @@ import type {
 import { providerNames } from "./types";
 import { api, relative } from "./api";
 import { KeyForm } from "./forms";
+import {
+  BudgetReconciliation,
+  type PendingBudget,
+  type BudgetSettlement,
+} from "./key-budgets";
 import { PrivateText } from "./privacy";
 import { CopyButton, ErrorMessage, ProviderIcon } from "./ui";
-import {
-  compact,
-  usageCostLabel,
-  UsageMetrics,
-  withEstimates,
-} from "./metrics";
+import { compact, costLabel, money } from "./metrics";
+import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -40,7 +42,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
@@ -50,6 +52,8 @@ const date = (value: string) =>
     day: "numeric",
     year: "numeric",
   });
+
+const KeyUsageCharts = lazy(() => import("./key-usage-charts"));
 const status = (key: PublicKey) =>
   key.archivedAt
     ? "Archived"
@@ -120,7 +124,7 @@ export function KeyManager({
             </ToggleGroupItem>
           </ToggleGroup>
         </div>
-        <div className="flex max-h-64 flex-col overflow-y-auto overscroll-contain md:max-h-none md:flex-1">
+        <div className="funnel-scrollbar flex max-h-64 flex-col overflow-y-auto overscroll-contain md:max-h-none md:flex-1">
           {visible.map((key) => {
             const active = key.id === selected?.id;
             return (
@@ -194,7 +198,7 @@ export function KeyManager({
         </div>
       </aside>
       {selected ? (
-        <div className="flex min-w-0 flex-col overflow-y-auto overscroll-contain">
+        <div className="funnel-scrollbar flex min-w-0 flex-col overflow-y-auto overscroll-contain">
           <header className="flex items-start justify-between gap-4 px-5 py-5 sm:px-7 sm:py-6">
             <div className="flex min-w-0 items-start gap-3">
               <Icon
@@ -281,10 +285,14 @@ export function KeyManager({
           >
             <div className="border-b px-5 pb-3 sm:px-7">
               <TabsList aria-label="Key details">
+                <TabsTrigger value="setup">Setup</TabsTrigger>
                 <TabsTrigger value="usage">Usage</TabsTrigger>
                 <TabsTrigger value="settings">Settings</TabsTrigger>
               </TabsList>
             </div>
+            <TabsContent value="setup" className="px-5 py-6 sm:px-7">
+              <KeySetup clientKey={selected} origin={origin} />
+            </TabsContent>
             <TabsContent value="usage" className="px-5 py-6 sm:px-7">
               <KeyUsage
                 key={selected.id}
@@ -330,7 +338,63 @@ export function KeyManager({
   );
 }
 
-type Buckets = Record<string, DailyUsage>;
+function KeySetup({
+  clientKey,
+  origin,
+}: {
+  clientKey: PublicKey;
+  origin: string;
+}) {
+  const baseUrl = `${origin.replace(/\/$/, "")}${clientKey.baseUrl ?? `/keys/${clientKey.id}/v1`}`;
+  const root = baseUrl.slice(0, -3);
+  const [error, setError] = useState("");
+  return (
+    <div className="flex flex-col gap-6">
+      <Field>
+        <FieldLabel htmlFor={`key-base-url-${clientKey.id}`}>
+          Base URL
+        </FieldLabel>
+        <div className="flex items-center gap-2">
+          <Input id={`key-base-url-${clientKey.id}`} readOnly value={baseUrl} />
+          <CopyButton value={baseUrl} label="Copy URL" onError={setError} />
+        </div>
+        <FieldDescription>
+          Use this URL with this key's secret value, not the key ID. The address
+          stays the same when you change connections or upstream accounts.
+        </FieldDescription>
+      </Field>
+      <Field>
+        <FieldLabel htmlFor={`key-native-url-${clientKey.id}`}>
+          Native client base URL
+        </FieldLabel>
+        <div className="flex items-center gap-2">
+          <Input id={`key-native-url-${clientKey.id}`} readOnly value={root} />
+          <CopyButton value={root} label="Copy native URL" onError={setError} />
+        </div>
+        <FieldDescription>
+          For clients that append /v1/messages or /backend-api/codex themselves.
+          Only permitted connections supporting the requested API and exact
+          model ID are used.
+        </FieldDescription>
+      </Field>
+      <Field>
+        <FieldLabel>Model discovery</FieldLabel>
+        <code className="break-all text-sm">{baseUrl}/models</code>
+        <FieldDescription>
+          Returns the combined, deduplicated catalog available to this key.
+          Requires this key's Authorization: Bearer header (or x-api-key).
+          Discovery does not consume the daily request limit.
+        </FieldDescription>
+      </Field>
+      <FieldDescription>
+        For Codex continuations, use the same WebSocket with actual usage
+        accounting. Send full history over native Codex HTTP/SSE. Keep shared
+        instructions and tools in a stable order to improve cache reuse.
+      </FieldDescription>
+      {error && <ErrorMessage>{error}</ErrorMessage>}
+    </div>
+  );
+}
 
 function KeyUsage({
   clientKey,
@@ -339,13 +403,43 @@ function KeyUsage({
   clientKey: PublicKey;
   connections: PublicConnection[];
 }) {
-  const [usage, setUsage] = useState<{ daily: Buckets; hourly: Buckets }>();
+  const [usage, setUsage] = useState<{
+    cache?: {
+      since: string;
+      until: string;
+      routes: Record<
+        string,
+        {
+          input: number;
+          cached: number;
+          requests: number;
+          hits: number;
+          largeMisses: number;
+          savedUSD: number;
+          missingPrice: number;
+        }
+      >;
+    };
+    budgets?: {
+      day: KeyBudgetPeriod;
+      month: KeyBudgetPeriod;
+      week: KeyBudgetPeriod;
+      dayResetsAt: string;
+      monthResetsAt: string;
+      weekResetsAt: string;
+      coverage?: { since: string; partial: boolean };
+      unresolvedLimits?: string[];
+    };
+    pending?: PendingBudget[];
+    settlements?: BudgetSettlement[];
+  }>();
+  const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   // Each dashboard reload passes a new key object, so the graphs refresh with
   // it. lastUsedAt alone moves before a streaming request's usage is recorded.
   useEffect(() => {
     let current = true;
-    api<{ daily: Buckets; hourly: Buckets }>(`/keys/${clientKey.id}/usage`)
+    api<NonNullable<typeof usage>>(`/keys/${clientKey.id}/budgets`)
       .then((value) => {
         if (current) setUsage(value);
       })
@@ -355,15 +449,249 @@ function KeyUsage({
     return () => {
       current = false;
     };
-  }, [clientKey]);
+  }, [clientKey, revision]);
   if (error) return <ErrorMessage>{error}</ErrorMessage>;
+  const limits = [
+    clientKey.dailyTokenLimit,
+    clientKey.monthlyTokenLimit,
+    clientKey.weeklyTokenLimit,
+    clientKey.weeklyCostLimitUSD,
+    clientKey.dailyCostLimitUSD,
+    clientKey.monthlyCostLimitUSD,
+  ];
+  const budget = usage?.budgets;
+  const budgetMetric = (
+    label: string,
+    used: number,
+    reserved: number,
+    unknown: number,
+    limit: number | null | undefined,
+    unit: "tokens" | "USD",
+    blocked = false,
+  ) => {
+    const amount = used + reserved;
+    const format = (value: number) =>
+      unit === "tokens" ? value.toLocaleString() : money(value / 1_000_000);
+    return (
+      <div className="flex min-w-0 flex-col gap-1 text-sm" key={label}>
+        <span className="min-w-0 wrap-anywhere text-muted-foreground">
+          {label}
+        </span>
+        <span className="min-w-0 wrap-anywhere tabular-nums">
+          {format(amount)}
+          {limit != null ? ` / ${format(limit)}` : ""}
+        </span>
+        {reserved > 0 && (
+          <span className="text-xs text-muted-foreground">
+            Includes {format(reserved)} reserved
+          </span>
+        )}
+        {unknown > 0 && (
+          <span className="text-xs text-warning">
+            {format(unknown)} unresolved after interruption
+          </span>
+        )}
+        {limit != null && blocked ? (
+          <span className="wrap-anywhere text-xs text-warning">
+            Remaining unknown, blocked by unresolved usage
+          </span>
+        ) : limit != null ? (
+          <span className="text-xs text-muted-foreground">
+            Remaining {format(Math.max(0, limit - amount))}
+          </span>
+        ) : null}
+        {limit != null && !blocked && amount >= limit && (
+          <span className="text-xs text-warning">Limit reached</span>
+        )}
+      </div>
+    );
+  };
   return (
-    <UsageMetrics
-      daily={usage?.daily}
-      hourly={usage?.hourly}
-      connections={connections}
-      resets={false}
-    />
+    <div className="flex flex-col gap-6">
+      <section
+        aria-label={`Usage charts · ${clientKey.name}`}
+        className="@container/key-charts min-w-0"
+      >
+        <Suspense fallback={<Skeleton className="h-80 w-full" />}>
+          <KeyUsageCharts
+            key={clientKey.id}
+            keyId={clientKey.id}
+            connections={connections}
+            clientKey={clientKey}
+            revision={revision}
+          />
+        </Suspense>
+      </section>
+      {usage?.cache && (
+        <section aria-label="Prompt cache" className="min-w-0 space-y-3">
+          <div>
+            <h3 className="font-semibold">Prompt cache</h3>
+            <p className="text-xs text-muted-foreground">
+              Successful requests in Activity,{" "}
+              {new Date(usage.cache.since).toLocaleString()} –{" "}
+              {new Date(usage.cache.until).toLocaleString()}
+            </p>
+          </div>
+          {Object.entries(usage.cache.routes).map(([route, stats]) => (
+            <div
+              key={route}
+              className="space-y-2 rounded-xl border p-4 text-sm tabular-nums"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="font-medium">{route}</span>
+                <span>
+                  {((100 * stats.cached) / stats.input).toFixed(1)}% cached
+                </span>
+              </div>
+              <Progress
+                aria-label={route + " cached input"}
+                value={(100 * stats.cached) / stats.input}
+              />
+              <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                <span>
+                  {stats.cached.toLocaleString()} of{" "}
+                  {stats.input.toLocaleString()} input tokens
+                </span>
+                <span>
+                  {stats.hits} of {stats.requests} requests with cache reads
+                </span>
+                <span>
+                  {stats.largeMisses} over 10k input tokens without cache reads
+                </span>
+                {stats.missingPrice < stats.hits || !stats.hits ? (
+                  <span className="font-medium text-foreground">
+                    {money(stats.savedUSD, 4)} estimated read savings
+                  </span>
+                ) : null}
+                {!!stats.missingPrice && (
+                  <span>
+                    Pricing unavailable for {stats.missingPrice} cache hits
+                  </span>
+                )}
+              </div>
+            </div>
+          ))}
+          <p className="text-xs text-muted-foreground">
+            Client → upstream. Savings compare cached reads with regular input
+            rates, excluding cache write costs.
+          </p>
+        </section>
+      )}
+      {limits.some((limit) => limit != null) && budget && (
+        <section
+          aria-label="Current key budgets"
+          className="@container/budget-list grid min-w-0 gap-4 @[52rem]/budget-list:grid-cols-2"
+        >
+          {[
+            {
+              name: "Today",
+              resetsAt: budget.dayResetsAt,
+              period: budget.day,
+              tokenLimit: clientKey.dailyTokenLimit,
+              costLimit: clientKey.dailyCostLimitUSD,
+            },
+            {
+              name: "This week",
+              resetsAt: budget.weekResetsAt,
+              period: budget.week,
+              tokenLimit: clientKey.weeklyTokenLimit,
+              costLimit: clientKey.weeklyCostLimitUSD,
+            },
+            {
+              name: "This month",
+              resetsAt: budget.monthResetsAt,
+              period: budget.month,
+              tokenLimit: clientKey.monthlyTokenLimit,
+              costLimit: clientKey.monthlyCostLimitUSD,
+            },
+          ]
+            .filter(
+              ({ tokenLimit, costLimit }) =>
+                tokenLimit != null || costLimit != null,
+            )
+            .map(({ name, resetsAt, period, tokenLimit, costLimit }) => (
+              <div
+                key={name}
+                className="@container/budget-card min-w-0 rounded-xl border p-4"
+              >
+                <h3 className="mb-2 min-w-0 wrap-anywhere text-sm font-medium">
+                  {name}
+                </h3>
+                <p className="mb-3 min-w-0 text-xs text-muted-foreground">
+                  <span className="inline-flex max-w-full flex-wrap items-baseline gap-x-1">
+                    <span>Resets</span>
+                    <time className="tabular-nums" dateTime={resetsAt}>
+                      {new Date(resetsAt).toLocaleString(undefined, {
+                        month: "short",
+                        day: "numeric",
+                        hour: "numeric",
+                        minute: "2-digit",
+                      })}
+                    </time>
+                  </span>
+                </p>
+                <div className="grid min-w-0 gap-3 @[22rem]/budget-card:grid-cols-2">
+                  {tokenLimit != null &&
+                    budgetMetric(
+                      "Tokens used + reserved",
+                      period.used.tokens,
+                      period.reserved.tokens,
+                      period.unknown.tokens,
+                      tokenLimit,
+                      "tokens",
+                      budget.unresolvedLimits?.includes(
+                        name === "Today"
+                          ? "daily_token_limit"
+                          : name === "This week"
+                            ? "weekly_token_limit"
+                            : "monthly_token_limit",
+                      ),
+                    )}
+                  {costLimit != null &&
+                    budgetMetric(
+                      "API-equivalent cost used + reserved",
+                      period.used.costMicros,
+                      period.reserved.costMicros,
+                      period.unknown.costMicros,
+                      costLimit * 1_000_000,
+                      "USD",
+                      budget.unresolvedLimits?.includes(
+                        name === "Today"
+                          ? "daily_cost_limit"
+                          : name === "This week"
+                            ? "weekly_cost_limit"
+                            : "monthly_cost_limit",
+                      ),
+                    )}
+                </div>
+              </div>
+            ))}
+        </section>
+      )}
+      {!!budget?.unresolvedLimits?.length && (
+        <p role="status" className="text-sm text-warning">
+          New generations are blocked by unknown prior usage, not because the
+          configured limit is confirmed exhausted. This includes requests made
+          before limits were enabled. Verify and settle unresolved usage below;
+          increasing the limit does not resolve missing usage.
+        </p>
+      )}
+      {budget?.coverage && !budget.coverage.since.startsWith("0001-") && (
+        <p className="text-xs text-muted-foreground">
+          Budget tracking since{" "}
+          {new Date(budget.coverage.since).toLocaleString(undefined, {
+            timeZone: "UTC",
+          })}{" "}
+          UTC.{budget.coverage.partial && " Earlier history may be incomplete."}
+        </p>
+      )}
+      <BudgetReconciliation
+        keyId={clientKey.id}
+        pending={usage?.pending ?? []}
+        settlements={usage?.settlements ?? []}
+        onSaved={() => setRevision((value) => value + 1)}
+      />
+    </div>
   );
 }
 
@@ -546,9 +874,11 @@ export function KeyUsageSummary({
   keys: PublicKey[];
   usage?: Record<string, UsageTotals>;
 }) {
-  const estimates = useEstimates();
+  const includeEstimatedUsage = usePreferences(
+    (state) => state.includeEstimatedUsage,
+  );
   const entries = keys.map((key) => {
-    const totals = usage[key.id] && withEstimates(usage[key.id], estimates);
+    const totals = usageForDisplay(usage[key.id], includeEstimatedUsage);
     return {
       key,
       totals,
@@ -556,6 +886,12 @@ export function KeyUsageSummary({
       cost: totals ? (totals.cost.min + totals.cost.max) / 2 : 0,
     };
   });
+  const costText = (totals?: UsageTotals) => {
+    if (!totals) return money(0);
+    if (totals.unpriced && totals.unpriced === totals.requests)
+      return "Unpriced";
+    return `${costLabel({ ...totals.cost, priced: true })}${totals.unpriced ? " +" : ""}`;
+  };
   return (
     <section
       aria-label="Lifetime API key usage"
@@ -568,7 +904,8 @@ export function KeyUsageSummary({
           entries.some(
             ({ totals }) =>
               totals &&
-              (totals.cost.max - totals.cost.min > 0.00001 ||
+              (totals.cost.estimated ||
+                totals.cost.max - totals.cost.min > 0.00001 ||
                 totals.unpriced > 0),
           );
         const title =
@@ -623,9 +960,7 @@ export function KeyUsageSummary({
               </span>,
               entry.key.name,
               entry[kind],
-              kind === "cost"
-                ? usageCostLabel(entry.totals)
-                : compact(entry.tokens),
+              kind === "cost" ? costText(entry.totals) : compact(entry.tokens),
               kind === "tokens"
                 ? entry.tokens.toLocaleString()
                 : entry.totals?.unpriced
@@ -651,9 +986,13 @@ export function KeyUsageSummary({
                       ...sum.cost,
                       min: sum.cost.min + totals.cost.min,
                       max: sum.cost.max + totals.cost.max,
+                      estimated: sum.cost.estimated || totals.cost.estimated,
                     },
                     requests: sum.requests + totals.requests,
                     unpriced: sum.unpriced + totals.unpriced,
+                    estimatedRequests:
+                      (sum.estimatedRequests ?? 0) +
+                      (totals.estimatedRequests ?? 0),
                   },
           undefined,
         );
@@ -684,7 +1023,7 @@ export function KeyUsageSummary({
                       "Archived keys",
                       archived.reduce((sum, entry) => sum + entry[kind], 0),
                       kind === "cost"
-                        ? usageCostLabel(archivedTotals)
+                        ? costText(archivedTotals)
                         : compact(archivedTotals?.tokens.total ?? 0),
                       "Combined usage of archived keys",
                     )}

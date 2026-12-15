@@ -114,11 +114,13 @@ export function Dialog({
   description,
   children,
   onClose,
+  wide = false,
 }: {
   title: string;
   description?: string;
   children: ReactNode;
   onClose: () => void;
+  wide?: boolean;
 }) {
   return (
     <DialogRoot
@@ -127,7 +129,12 @@ export function Dialog({
         if (!open) onClose();
       }}
     >
-      <DialogContent className="funnel-scrollbar max-h-[90dvh] overflow-y-auto overscroll-contain sm:max-w-xl">
+      <DialogContent
+        className={cn(
+          "funnel-scrollbar max-h-[90dvh] overflow-y-auto overscroll-contain",
+          wide ? "sm:max-w-5xl" : "sm:max-w-xl",
+        )}
+      >
         <DialogHeader className="pr-8">
           <DialogTitle>
             <PrivateText>{title}</PrivateText>

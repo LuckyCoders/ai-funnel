@@ -1,6 +1,11 @@
 // Custom connections: OpenAI-compatible upstreams called with upstream keys,
 // the credentials each service issued. "API key" always means a client key.
-import { useState, type ComponentProps, type FormEvent } from "react";
+import {
+  useEffect,
+  useState,
+  type ComponentProps,
+  type FormEvent,
+} from "react";
 import { HugeiconsIcon as Icon } from "@hugeicons/react";
 import {
   Add01Icon,
@@ -11,10 +16,11 @@ import {
   PlayIcon,
   Refresh01Icon,
 } from "@hugeicons/core-free-icons";
-import type { AccountUsage, PublicConnection } from "./types.ts";
+import type { AccountUsage, DailyUsage, PublicConnection } from "./types.ts";
 import { api } from "./api.ts";
-import { compact, usageCostLabel, withEstimates } from "./metrics.tsx";
-import { useEstimates } from "./preferences.ts";
+import { compact, usageCostLabel, UsageMetrics } from "./metrics.tsx";
+import { usePreferences } from "./preferences.ts";
+import { usageForDisplay } from "./usage-data.ts";
 import { Dialog, ErrorMessage, ProviderIcon } from "./ui.tsx";
 import { PrivateText } from "./privacy.tsx";
 import { cn } from "@/lib/utils";
@@ -116,6 +122,7 @@ export function customSnippets(c: PublicConnection, base: string) {
     `name = ${JSON.stringify(c.name)}`,
     `base_url = "${base}"`,
     'wire_api = "responses"',
+    `usage_url = "${base}/usage/me"`,
     'env_key = "AI_FUNNEL_KEY"',
     "requires_openai_auth = false",
     `supports_websockets = ${!!c.supportsWebSockets}`,
@@ -291,11 +298,19 @@ export function CustomUsageOverview({
   connections: PublicConnection[];
   usage?: AccountUsage;
 }) {
-  const estimates = useEstimates();
+  const includeEstimatedUsage = usePreferences(
+    (state) => state.includeEstimatedUsage,
+  );
   return (
     <div className="flex min-w-0 flex-col gap-5">
       {connections.map((c) => (
-        <Card key={c.id} size="sm" role="region" aria-label={`${c.name} usage`}>
+        <Card
+          key={c.id}
+          size="sm"
+          role="region"
+          aria-label={`${c.name} usage`}
+          className="min-w-0"
+        >
           <CardHeader>
             <CardTitle>
               <span className="flex min-w-0 items-center gap-2">
@@ -313,29 +328,38 @@ export function CustomUsageOverview({
           </CardHeader>
           <CardContent className="min-w-0">
             <div className="min-w-0 overflow-hidden rounded-xl border">
-              <Table aria-label={`${c.name} upstream keys`}>
+              <Table
+                aria-label={`${c.name} upstream keys`}
+                className="table-fixed"
+              >
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Upstream key</TableHead>
-                    <TableHead className="text-right">Estimated cost</TableHead>
+                    <TableHead className="whitespace-normal wrap-anywhere">
+                      Upstream key
+                    </TableHead>
+                    <TableHead className="w-32 text-right whitespace-normal wrap-anywhere">
+                      API-equivalent cost
+                    </TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {c.accounts.map((account) => {
-                    const reported = usage?.[c.id]?.[account.id];
-                    const totals =
-                      reported && withEstimates(reported, estimates);
+                    const totals = usageForDisplay(
+                      usage?.[c.id]?.[account.id],
+                      includeEstimatedUsage,
+                    );
                     const requests = totals?.requests ?? 0;
-                    const unpriced = totals?.unpriced ?? 0;
                     return (
                       <TableRow key={account.id}>
-                        <TableCell className="w-full whitespace-normal wrap-anywhere">
+                        <TableCell className="whitespace-normal wrap-anywhere">
                           <div className="flex flex-col gap-1">
                             <span className="flex flex-wrap items-center gap-2">
                               <PrivateText>{account.name}</PrivateText>
-                              {account.status !== "active" && (
-                                <Badge variant="secondary">Paused</Badge>
-                              )}
+                              <Badge variant="secondary">
+                                {c.enabled && account.status === "active"
+                                  ? "Active"
+                                  : "Paused"}
+                              </Badge>
                             </span>
                             <span className="text-xs text-muted-foreground tabular-nums">
                               {compact(requests)}{" "}
@@ -344,12 +368,12 @@ export function CustomUsageOverview({
                             </span>
                           </div>
                         </TableCell>
-                        <TableCell className="text-right tabular-nums">
+                        <TableCell className="text-right whitespace-normal wrap-anywhere tabular-nums">
                           <div className="flex flex-col gap-1">
                             <span>{usageCostLabel(totals)}</span>
-                            {unpriced > 0 && unpriced < requests && (
+                            {!!totals?.unpriced && (
                               <span className="text-xs text-muted-foreground">
-                                {unpriced} unpriced
+                                {totals.unpriced} unpriced
                               </span>
                             )}
                           </div>
@@ -362,7 +386,11 @@ export function CustomUsageOverview({
             </div>
           </CardContent>
           <CardFooter className="text-xs text-muted-foreground">
-            All time · API price estimates in USD
+            All time ·{" "}
+            {includeEstimatedUsage
+              ? "Including incomplete usage"
+              : "Reported usage only"}{" "}
+            · API-equivalent USD
           </CardFooter>
         </Card>
       ))}
@@ -453,13 +481,6 @@ function CustomConnectionForm({
             },
             "The URL its clients normally use, usually ending in /v1.",
           )}
-          {!c &&
-            input(
-              "apiKey",
-              "Upstream key",
-              { type: "password", required: true, autoComplete: "off" },
-              "Kept in the encrypted store and never shown again. Add more keys later under Manage.",
-            )}
           {input(
             "name",
             "Name",
@@ -568,8 +589,9 @@ function CustomConnectionForm({
                     </FieldLabel>
                   </div>
                   <FieldDescription>
-                    Turn on if the service accepts Responses over WebSocket.
-                    Needs streaming.
+                    Enable when the upstream supports Responses over WebSocket.
+                    Requires streaming. Existing connections stay on HTTP/SSE
+                    until enabled.
                   </FieldDescription>
                 </Field>
                 <Field>
@@ -579,7 +601,7 @@ function CustomConnectionForm({
                     name="models"
                     defaultValue={c?.models.join("\n")}
                     disabled={busy}
-                    className="max-h-40 overflow-y-auto font-mono"
+                    className="funnel-scrollbar max-h-40 overflow-y-auto font-mono"
                   />
                   <FieldDescription>
                     One model ID per line. Leave empty to read the list from the
@@ -726,7 +748,7 @@ export function CustomAccountsPanel({
                 variant="ghost"
                 size="icon-sm"
                 aria-label={`Remove ${account.name}`}
-                disabled={busy || c.accounts.length === 1}
+                disabled={busy}
                 onClick={() => void run(() => api(path(account.id), "DELETE"))}
               >
                 <Icon icon={Delete02Icon} />
@@ -885,6 +907,55 @@ export function CustomAccountsPanel({
         </Dialog>
       )}
       {error && <ErrorMessage>{error}</ErrorMessage>}
+    </div>
+  );
+}
+
+export function ConnectionUsage({
+  connection,
+}: {
+  connection: PublicConnection;
+}) {
+  const [usage, setUsage] = useState<{
+    daily: Record<string, DailyUsage>;
+    hourly: Record<string, DailyUsage>;
+    trackingAt?: string;
+  }>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let current = true;
+    api<NonNullable<typeof usage>>(`/connections/${connection.id}/usage`)
+      .then((value) => {
+        if (current) {
+          setUsage(value);
+          setError("");
+        }
+      })
+      .catch((error: Error) => {
+        if (current) setError(error.message);
+      });
+    return () => {
+      current = false;
+    };
+  }, [connection]);
+  if (error) return <ErrorMessage>{error}</ErrorMessage>;
+  return (
+    <div className="flex flex-col gap-3">
+      <UsageMetrics
+        daily={usage?.daily}
+        hourly={usage?.hourly}
+        connections={[connection]}
+        resets={false}
+      />
+      {usage?.trackingAt && !usage.trackingAt.startsWith("0001-") && (
+        <p className="text-xs text-muted-foreground">
+          Recorded since{" "}
+          {new Date(usage.trackingAt).toLocaleDateString(undefined, {
+            timeZone: "UTC",
+          })}{" "}
+          (UTC)
+        </p>
+      )}
     </div>
   );
 }

@@ -406,8 +406,12 @@ export function DashboardSettings({
   );
   const hour12 = usePreferences((state) => state.hour12);
   const setHour12 = usePreferences((state) => state.setHour12);
-  const estimates = usePreferences((state) => state.estimates);
-  const setEstimates = usePreferences((state) => state.setEstimates);
+  const includeEstimatedUsage = usePreferences(
+    (state) => state.includeEstimatedUsage,
+  );
+  const setIncludeEstimatedUsage = usePreferences(
+    (state) => state.setIncludeEstimatedUsage,
+  );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function run(task: () => Promise<void>) {
@@ -462,6 +466,19 @@ export function DashboardSettings({
               onSaved={onSaved}
             />
           ))}
+        <Section title="Usage statistics">
+          <Row
+            id="include-estimated-usage"
+            label="Include incomplete and estimated usage"
+            description="Adds interrupted requests and missing-usage estimates to charts and totals. Saved in this browser."
+          >
+            <Switch
+              id="include-estimated-usage"
+              checked={includeEstimatedUsage}
+              onCheckedChange={setIncludeEstimatedUsage}
+            />
+          </Row>
+        </Section>
         <Section title="Display">
           <Row
             id="hour12"
@@ -469,17 +486,6 @@ export function DashboardSettings({
             description={`Shows times as ${example(true)} instead of ${example(false)}. Saved in this browser.`}
           >
             <Switch id="hour12" checked={hour12} onCheckedChange={setHour12} />
-          </Row>
-          <Row
-            id="estimates"
-            label="Estimate requests with no reported usage"
-            description="A custom provider request that reported no token usage counts as a range from $0 to what similar recent requests cost, instead of as unpriced. Saved in this browser."
-          >
-            <Switch
-              id="estimates"
-              checked={estimates}
-              onCheckedChange={setEstimates}
-            />
           </Row>
         </Section>
         <Section title="Usage hub">

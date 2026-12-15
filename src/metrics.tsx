@@ -1,9 +1,23 @@
 import { useState } from "react";
-import { useEstimates, useHourCycle } from "./preferences.ts";
+import { useHourCycle, usePreferences } from "./preferences.ts";
+import { usageForDisplay } from "./usage-data.ts";
+import {
+  keyChartWindow,
+  keyChartHistory,
+  keyChartUsage,
+  usageChartSeries,
+  type KeyChartBudget,
+  type KeyChartUsage,
+} from "./key-chart-limits.ts";
 import { Menu } from "@base-ui/react/menu";
 import { HugeiconsIcon as Icon } from "@hugeicons/react";
-import { ArrowDown01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
-import { Area, AreaChart, XAxis } from "recharts";
+import {
+  ArrowDown01Icon,
+  Tick02Icon,
+  ViewIcon,
+  ViewOffIcon,
+} from "@hugeicons/core-free-icons";
+import { Area, AreaChart, ReferenceLine, XAxis, YAxis } from "recharts";
 import {
   providerNames,
   type DailyUsage,
@@ -20,7 +34,7 @@ import {
   CardHeader,
   CardTitle,
   CardContent,
-  CardDescription,
+  CardAction,
 } from "@/components/ui/card";
 import {
   ChartContainer,
@@ -36,6 +50,9 @@ import {
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { toggleVariants } from "@/components/ui/toggle";
 import { cn } from "@/lib/utils";
+import { Input } from "@/components/ui/input";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Button } from "@/components/ui/button";
 
 export const compact = (n: number) =>
   new Intl.NumberFormat(undefined, {
@@ -52,36 +69,31 @@ export const money = (n: number, precision?: number) =>
       }).format(n);
 export function costLabel(c?: Cost) {
   if (!c?.priced) return "Unpriced";
-  if (c.max - c.min <= 0.00001) return money(c.min);
+  const prefix = c.estimated ? "≈" : "";
+  if (c.max - c.min <= 0.00001) return `${prefix}${money(c.min)}`;
   let low = money(c.min),
     high = money(c.max);
   if (low === high) {
     low = money(c.min, 4);
     high = money(c.max, 4);
   }
-  return `${low} to ${high}`;
+  return `${prefix}${low} to ${high}`;
 }
-// With estimates on, a request that reported no usage counts as costing
-// between nothing and its estimate, instead of as unpriced.
-export const withEstimate = (cost: Cost | undefined, on: boolean) =>
-  on && cost && !cost.priced && cost.estimate
-    ? { ...cost, priced: true, min: 0, max: cost.estimate }
-    : cost;
-export function withEstimates<T extends UsageTotals>(totals: T, on: boolean) {
-  if (!on || !totals.estimated) return totals;
-  return {
-    ...totals,
-    unpriced: totals.unpriced - totals.estimated,
-    cost: {
-      ...totals.cost,
-      max: totals.cost.max + (totals.cost.estimate ?? 0),
-    },
-  };
+const summaryMoney = new Intl.NumberFormat(undefined, {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+export function costSummaryLabel(c?: Cost) {
+  if (!c?.priced) return "Unpriced";
+  const approximate = c.estimated || c.max - c.min > 0.00001;
+  return `${approximate ? "≈" : ""}${summaryMoney.format((c.min + c.max) / 2)}`;
 }
 export function usageCostLabel(totals?: UsageTotals) {
   if (!totals) return money(0);
   if (totals.unpriced && totals.unpriced === totals.requests) return "Unpriced";
-  return `${costLabel({ ...totals.cost, priced: true })}${totals.unpriced ? " +" : ""}`;
+  return `${costSummaryLabel({ ...totals.cost, priced: true })}${totals.unpriced ? " +" : ""}`;
 }
 export const buckets = [
   "input",
@@ -125,6 +137,7 @@ const periods = {
   ytd: "YTD",
   year: "Year",
   all: "All time",
+  range: "Date range",
 } as const;
 type Period = keyof typeof periods;
 const primaryPeriods: Period[] = ["today", "7d", "30d"];
@@ -134,12 +147,14 @@ function usageRows(
   daily: Record<string, DailyUsage> = {},
   hourly: Record<string, DailyUsage> = {},
   include: (provider: string) => boolean = () => true,
-  estimates = false,
+  range?: { from: string; to: string },
+  includeEstimatedUsage = false,
+  calendarStart?: Date,
 ) {
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
   const start = new Date(today);
-  const isHourly = period === "today";
+  const isHourly = period === "today" || !!calendarStart;
   if (period === "all") {
     const first = Object.values(daily ?? {})
       .map((v) => v.day)
@@ -148,12 +163,30 @@ function usageRows(
     if (first) start.setTime(new Date(first).getTime());
   } else if (period === "ytd") {
     start.setUTCMonth(0, 1);
-  } else if (!isHourly) {
+  } else if (!isHourly && period !== "range") {
     const days = period === "year" ? 365 : Number.parseInt(period);
     start.setUTCDate(start.getUTCDate() - days + 1);
   }
+  const validDate = (value?: string) =>
+    value &&
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    value >= "1970-01-01" &&
+    value <= today.toISOString().slice(0, 10)
+      ? new Date(`${value}T00:00:00Z`)
+      : null;
+  const rangeStart = validDate(range?.from);
+  const rangeEnd = validDate(range?.to);
+  if (period === "range" && rangeStart && !Number.isNaN(rangeStart.getTime()))
+    start.setTime(rangeStart.getTime());
+  if (calendarStart) start.setTime(calendarStart.getTime());
+  const end =
+    period === "range" && rangeEnd && !Number.isNaN(rangeEnd.getTime())
+      ? rangeEnd
+      : isHourly
+        ? new Date()
+        : today;
   const monthly =
-    period === "year" || today.getTime() - start.getTime() >= 90 * 86400000;
+    period === "year" || end.getTime() - start.getTime() >= 90 * 86400000;
   const key = (date: Date) =>
     date.toISOString().slice(0, isHourly ? 13 : monthly ? 7 : 10);
   const rows = new Map<
@@ -164,12 +197,11 @@ function usageRows(
       cost: Record<(typeof buckets)[number], number>;
       min: number;
       max: number;
-      estimate: number;
       unpriced: number;
+      estimated: number;
       requests: number;
     }
   >();
-  const end = isHourly ? new Date() : today;
   for (const date = new Date(start); date <= end;) {
     rows.set(key(date), {
       at: date.getTime(),
@@ -184,34 +216,57 @@ function usageRows(
       },
       min: 0,
       max: 0,
-      estimate: 0,
       unpriced: 0,
+      estimated: 0,
       requests: 0,
     });
     if (isHourly) date.setUTCHours(date.getUTCHours() + 1);
     else if (monthly) date.setUTCMonth(date.getUTCMonth() + 1, 1);
     else date.setUTCDate(date.getUTCDate() + 1);
   }
-  for (const value of Object.values((isHourly ? hourly : daily) ?? {})) {
+  const source = calendarStart
+    ? keyChartHistory(daily, hourly, includeEstimatedUsage, end)
+    : Object.values((isHourly ? hourly : daily) ?? {});
+  for (const value of source) {
     if (!include(value.provider)) continue;
+    const totals = usageForDisplay(value, includeEstimatedUsage);
+    if (!totals) continue;
     const date = new Date(isHourly ? (value.hour ?? "") : value.day);
     if (Number.isNaN(date.getTime()) || date < start || date > end) continue;
     const row = rows.get(key(date));
     if (!row) continue;
     for (const k of [...buckets, "total"] as const)
-      row.tokens[k] += value.tokens[k];
+      row.tokens[k] += totals.tokens[k];
     for (const k of buckets)
-      if (k !== "unclassified") row.cost[k] += value.cost[k];
-    row.min += value.cost.min;
-    row.max += value.cost.max;
-    row.unpriced += value.unpriced;
-    if (estimates && value.estimated) {
-      row.estimate += value.cost.estimate ?? 0;
-      row.unpriced -= value.estimated;
-    }
-    row.requests += value.requests;
+      if (k !== "unclassified") row.cost[k] += totals.cost[k];
+    row.min += totals.cost.min;
+    row.max += totals.cost.max;
+    row.unpriced += totals.unpriced;
+    row.estimated += totals.cost.estimated ? 1 : 0;
+    row.requests += totals.requests;
   }
-  return { rows: [...rows.values()], isHourly, monthly };
+  const values = [...rows.values()];
+  const last = values.at(-1);
+  if (calendarStart && last && end.getTime() > last.at)
+    values.push({
+      ...last,
+      at: end.getTime(),
+      tokens: zeroTokens(),
+      cost: {
+        input: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 0,
+        reasoning: 0,
+        unclassified: 0,
+      },
+      min: 0,
+      max: 0,
+      unpriced: 0,
+      estimated: 0,
+      requests: 0,
+    });
+  return { rows: values, isHourly, monthly };
 }
 
 export function TokenBreakdown({ tokens }: { tokens: Tokens }) {
@@ -257,78 +312,79 @@ export function UsageMetrics({
   hourly,
   connections,
   resets = true,
+  compactLayout = false,
+  keyBudget,
+  budgetUsage,
 }: {
   daily?: Record<string, DailyUsage>;
   hourly?: Record<string, DailyUsage>;
   connections: PublicConnection[];
   // Reset times belong to accounts, so a single key's view leaves them out.
   resets?: boolean;
+  compactLayout?: boolean;
+  keyBudget?: KeyChartBudget;
+  budgetUsage?: KeyChartUsage;
 }) {
   const [period, setPeriod] = useState<Period>("7d");
+  const [visibleLimits, setVisibleLimits] = useState({
+    tokens: true,
+    cost: true,
+  });
+  const budgetWindow = keyBudget ? keyChartWindow(period, keyBudget) : null;
   const [selected, setSelected] = useState<Provider[]>([]);
+  const [from, setFrom] = useState(() =>
+    new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10),
+  );
+  const [to, setTo] = useState(() => new Date().toISOString().slice(0, 10));
   const hourCycle = useHourCycle();
-  const estimates = useEstimates();
+  const includeEstimatedUsage = usePreferences(
+    (state) => state.includeEstimatedUsage,
+  );
   const connected = [...new Set(connections.map((c) => c.provider))];
   // No provider selected means no filter.
   const active = selected.filter((p) => connected.includes(p));
   const shown = (provider: string) =>
     !active.length || active.includes(provider as Provider);
-  const { rows, isHourly, monthly } = usageRows(
-    period,
-    daily,
-    hourly,
-    shown,
-    estimates,
-  );
   const scope = [periods[period], ...active.map((p) => providerNames[p])].join(
     " · ",
   );
-  const dateLabel = (at: number, detailed = false) =>
-    new Date(at).toLocaleString(undefined, {
-      timeZone: "UTC",
-      hourCycle,
-      ...(isHourly
-        ? hourCycle === "h12"
-          ? { hour: "numeric" }
-          : { hour: "2-digit", minute: "2-digit" }
-        : monthly
-          ? { month: "short", ...(detailed ? { year: "numeric" } : {}) }
-          : period === "7d" && !detailed
-            ? { weekday: "short" }
-            : { month: "short", day: "numeric" }),
-    });
-  const total = zeroTokens();
-  let min = 0,
-    max = 0,
-    estimate = 0,
-    unpriced = 0,
-    requests = 0;
-  for (const r of rows) {
-    for (const k of [...buckets, "total"] as const) total[k] += r.tokens[k];
-    min += r.min;
-    max += r.max;
-    estimate += r.estimate;
-    unpriced += r.unpriced;
-    requests += r.requests;
-  }
-  const cost: Cost = {
-    min,
-    max: max + estimate,
-    priced: true,
-    input: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    output: 0,
-    reasoning: 0,
-  };
-  for (const r of rows)
-    for (const k of buckets) if (k !== "unclassified") cost[k] += r.cost[k];
   return (
     <section
       aria-label="API usage summary"
-      className="grid min-w-0 gap-3 sm:grid-cols-2"
+      className={cn(
+        "grid min-w-0 gap-3",
+        compactLayout ? "@[40rem]/key-charts:grid-cols-2" : "sm:grid-cols-2",
+      )}
     >
-      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 sm:col-span-2">
+      <div className="col-span-full flex min-w-0 flex-wrap items-center justify-end gap-2">
+        {period === "range" && (
+          <div className="flex flex-wrap items-end gap-2">
+            <Field>
+              <FieldLabel htmlFor="usage-start-date">From (UTC)</FieldLabel>
+              <Input
+                id="usage-start-date"
+                aria-label="Usage start date"
+                type="date"
+                value={from}
+                min="1970-01-01"
+                max={to}
+                onChange={(event) => setFrom(event.target.value)}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="usage-end-date">To (UTC)</FieldLabel>
+              <Input
+                id="usage-end-date"
+                aria-label="Usage end date"
+                type="date"
+                value={to}
+                min={from || "1970-01-01"}
+                max={new Date().toISOString().slice(0, 10)}
+                onChange={(event) => setTo(event.target.value)}
+              />
+            </Field>
+          </div>
+        )}
         {resets && (
           <ResetTimeline
             connections={connections.filter((c) => shown(c.provider))}
@@ -428,160 +484,338 @@ export function UsageMetrics({
           </Menu.Root>
         </div>
       </div>
-      {["tokens", "cost"].map((kind) => (
-        <Card key={kind} size="sm" className="gap-2 py-3">
-          <CardHeader>
-            <CardTitle>
-              {kind === "tokens" ? "Tokens" : "Estimated API cost"}{" "}
-              <span className="text-muted-foreground">· {scope}</span>
-            </CardTitle>
-            <CardDescription>
-              {kind === "tokens"
-                ? `${compact(total.cacheRead)} cache read · ${total.total ? Math.round((total.cacheRead / total.total) * 100) : 0}% of tokens`
-                : `USD${unpriced ? ` · ${unpriced} unpriced ${unpriced === 1 ? "request" : "requests"}` : ""}`}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex min-w-0 flex-col gap-3">
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    className="w-fit text-left font-heading text-3xl font-semibold tracking-tight tabular-nums"
-                    aria-label={
-                      kind === "tokens" ? "Token breakdown" : "Cost breakdown"
+      {(["tokens", "cost"] as const).map((kind) => {
+        const limit = budgetWindow?.[kind];
+        const budget =
+          budgetWindow && !active.length
+            ? keyChartUsage(period, budgetUsage)
+            : undefined;
+        const budgetValue = (value: { tokens: number; costMicros: number }) =>
+          kind === "tokens" ? value.tokens : value.costMicros / 1e6;
+        const used = budget ? budgetValue(budget.used) : 0;
+        const reserved = budget ? budgetValue(budget.reserved) : 0;
+        const unknown = budget ? budgetValue(budget.unknown) : 0;
+        const committed = used + reserved;
+        const formatAmount = kind === "tokens" ? compact : money;
+        const { rows, isHourly, monthly } = usageRows(
+          period,
+          daily,
+          hourly,
+          shown,
+          {
+            from,
+            to,
+          },
+          includeEstimatedUsage,
+          budgetWindow?.start,
+        );
+        const dateLabel = (at: number, detailed = false) =>
+          new Date(at).toLocaleString(undefined, {
+            timeZone: "UTC",
+            hourCycle,
+            ...(isHourly
+              ? hourCycle === "h12"
+                ? {
+                    hour: "numeric",
+                    ...(period !== "today"
+                      ? { month: "short", day: "numeric" }
+                      : {}),
+                  }
+                : {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    ...(period !== "today"
+                      ? { month: "short", day: "numeric" }
+                      : {}),
+                  }
+              : monthly
+                ? { month: "short", ...(detailed ? { year: "numeric" } : {}) }
+                : period === "7d" && !detailed
+                  ? { weekday: "short" }
+                  : { month: "short", day: "numeric" }),
+          });
+        const total = zeroTokens();
+        let min = 0,
+          max = 0,
+          unpriced = 0,
+          estimated = 0,
+          requests = 0;
+        for (const r of rows) {
+          for (const k of [...buckets, "total"] as const)
+            total[k] += r.tokens[k];
+          min += r.min;
+          max += r.max;
+          unpriced += r.unpriced;
+          estimated += r.estimated;
+          requests += r.requests;
+        }
+        const cost: Cost = {
+          min,
+          max,
+          priced: true,
+          estimated: estimated > 0,
+          input: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          output: 0,
+          reasoning: 0,
+        };
+        for (const r of rows)
+          for (const k of buckets)
+            if (k !== "unclassified") cost[k] += r.cost[k];
+        const historyAmount = kind === "tokens" ? total.total : max;
+        const missingBudgetHistory =
+          !!budget &&
+          Math.abs(used - historyAmount) >
+            Math.max(0.000001, Math.abs(used) * 1e-10);
+        const showLimit = limit != null && visibleLimits[kind];
+        const limitLabel = `${budgetWindow?.label} limit ${kind === "tokens" ? compact(limit ?? 0) : money(limit ?? 0)}`;
+        const visibilityLabel = `${showLimit ? "Hide" : "Show"} ${kind === "tokens" ? "token" : "cost"} limit`;
+        const series = usageChartSeries(
+          rows.map((row) => ({
+            at: row.at,
+            ...row[kind === "tokens" ? "tokens" : "cost"],
+          })),
+          !!budgetWindow,
+        );
+        return (
+          <Card
+            key={kind}
+            size="sm"
+            className="gap-2 py-3"
+            aria-label={
+              kind === "tokens" ? "Token usage chart" : "Cost usage chart"
+            }
+          >
+            <CardHeader>
+              <CardTitle>
+                {kind === "tokens" ? "Tokens" : "API-equivalent cost"}{" "}
+                <span className="text-muted-foreground">· {scope}</span>
+              </CardTitle>
+              {limit != null && (
+                <CardAction>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={visibilityLabel}
+                    title={visibilityLabel}
+                    aria-pressed={showLimit}
+                    onClick={() =>
+                      setVisibleLimits((current) => ({
+                        ...current,
+                        [kind]: !current[kind],
+                      }))
                     }
-                  />
-                }
-              >
-                {kind === "tokens"
-                  ? compact(total.total)
-                  : requests === 0
-                    ? money(0)
-                    : unpriced === requests
-                      ? "Unpriced"
-                      : `${costLabel(cost)}${unpriced ? " +" : ""}`}
-              </TooltipTrigger>
-              <TooltipContent side="bottom" align="start">
-                {kind === "tokens" ? (
-                  <TokenBreakdown tokens={total} />
-                ) : (
-                  <div className="flex max-w-80 flex-col gap-2">
-                    <p>USD · API equivalent</p>
-                    {buckets
-                      .filter(
-                        (k) =>
-                          k !== "unclassified" &&
-                          cost[k as Exclude<typeof k, "unclassified">] > 0,
-                      )
-                      .map((k) => (
-                        <div key={k} className="flex justify-between gap-8">
-                          <span>{labels[k]}</span>
-                          <span>
-                            {money(
-                              cost[k as Exclude<typeof k, "unclassified">],
-                            )}
-                          </span>
-                        </div>
-                      ))}
-                    {max > min && (
-                      <p>Cache writes: short-to-long retention range</p>
-                    )}
-                    {estimate > 0 && (
-                      <p>
-                        Up to {money(estimate)} is a rough estimate for requests
-                        that reported no usage
-                      </p>
-                    )}
-                    <p className="text-muted-foreground">
-                      Public API price estimates
-                    </p>
-                    <div className="flex gap-3">
-                      <a
-                        className="underline"
-                        href="https://developers.openai.com/api/docs/pricing"
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        OpenAI prices
-                      </a>
-                      <a
-                        className="underline"
-                        href="https://platform.claude.com/docs/en/about-claude/pricing"
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        Claude prices
-                      </a>
-                    </div>
-                  </div>
-                )}
-              </TooltipContent>
-            </Tooltip>
-            <ChartContainer config={config} className="h-28 w-full aspect-auto">
-              <AreaChart
-                data={rows.map((r) => ({
-                  at: r.at,
-                  ...r[kind === "tokens" ? "tokens" : "cost"],
-                }))}
-                margin={{ top: 6, right: 6, bottom: 0, left: 6 }}
-              >
-                <XAxis
-                  dataKey="at"
-                  tickFormatter={(at) => dateLabel(Number(at))}
-                  tickLine={false}
-                  axisLine={false}
-                  tickMargin={8}
-                  minTickGap={24}
-                />
-                <ChartTooltip
-                  content={
-                    <ChartTooltipContent
-                      labelFormatter={(_, payload) =>
-                        dateLabel(Number(payload[0]?.payload.at), true)
+                  >
+                    <Icon icon={showLimit ? ViewIcon : ViewOffIcon} />
+                  </Button>
+                </CardAction>
+              )}
+            </CardHeader>
+            <CardContent className="flex min-w-0 flex-col gap-3">
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      className="w-fit text-left font-heading text-3xl font-semibold tracking-tight tabular-nums"
+                      aria-label={
+                        kind === "tokens" ? "Token breakdown" : "Cost breakdown"
                       }
-                      formatter={(value, name) => {
-                        const k = name as keyof typeof labels;
-                        return (
-                          <div className="flex w-full justify-between gap-8">
-                            <span>{labels[k]}</span>
-                            <span className="font-mono">
-                              {kind === "tokens"
-                                ? compact(Number(value))
-                                : money(Number(value))}
-                            </span>
-                          </div>
-                        );
-                      }}
                     />
                   }
-                />
-                {buckets
-                  .filter((k) =>
-                    rows.some(
-                      (r) => r[kind === "tokens" ? "tokens" : "cost"][k] > 0,
-                    ),
-                  )
-                  .map((k) => (
-                    <Area
-                      key={k}
-                      dataKey={k}
-                      stackId="total"
-                      type="monotone"
-                      stroke={`var(--color-${k})`}
-                      strokeWidth={1.75}
-                      fill={`var(--color-${k})`}
-                      fillOpacity={0.15}
-                      dot={rows.length === 1 ? { r: 3 } : false}
-                      activeDot={{ r: 3 }}
-                      isAnimationActive={false}
+                >
+                  {budget
+                    ? formatAmount(committed)
+                    : kind === "tokens"
+                      ? compact(total.total)
+                      : requests === 0
+                        ? money(0)
+                        : unpriced === requests
+                          ? "Unpriced"
+                          : `${costSummaryLabel(cost)}${unpriced ? " +" : ""}`}
+                </TooltipTrigger>
+                <TooltipContent side="bottom" align="start">
+                  {budgetWindow && (
+                    <p className="mb-2 text-xs">
+                      {budgetWindow.label} (UTC), from{" "}
+                      {budgetWindow.start.toISOString().slice(0, 10)}.
+                      Cumulative history.
+                    </p>
+                  )}
+                  {budget && (
+                    <p className="mb-2 text-xs">
+                      Budget: recorded {formatAmount(used)} + reserved{" "}
+                      {formatAmount(reserved)}.
+                      {unknown > 0 &&
+                        ` Includes ${formatAmount(unknown)} with unknown final usage; not confirmed spend.`}
+                      {(reserved > 0 || missingBudgetHistory) &&
+                        " The dotted line shows used + reserved, not recorded spend."}
+                    </p>
+                  )}
+                  {kind === "cost" && (
+                    <p className="mb-2 text-xs">
+                      {includeEstimatedUsage
+                        ? "Including incomplete usage"
+                        : "Reported usage only"}
+                      {unpriced > 0 && `; ${unpriced} unpriced requests`}
+                    </p>
+                  )}
+                  {kind === "tokens" ? (
+                    <TokenBreakdown tokens={total} />
+                  ) : (
+                    <div className="flex max-w-80 flex-col gap-2">
+                      <p>USD · API equivalent</p>
+                      {buckets
+                        .filter(
+                          (k) =>
+                            k !== "unclassified" &&
+                            cost[k as Exclude<typeof k, "unclassified">] > 0,
+                        )
+                        .map((k) => (
+                          <div key={k} className="flex justify-between gap-8">
+                            <span>{labels[k]}</span>
+                            <span>
+                              {money(
+                                cost[k as Exclude<typeof k, "unclassified">],
+                              )}
+                            </span>
+                          </div>
+                        ))}
+                      {max > min && (
+                        <>
+                          <p>Calculation range: {costLabel(cost)}</p>
+                          <p>
+                            {estimated
+                              ? "Includes rough ranges for requests without reported token usage. Actual cost may fall outside these ranges."
+                              : "Cache writes: short-to-long retention range"}
+                          </p>
+                        </>
+                      )}
+                      <p className="text-muted-foreground">
+                        Public API price estimates
+                      </p>
+                      <div className="flex gap-3">
+                        <a
+                          className="underline"
+                          href="https://developers.openai.com/api/docs/pricing"
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          OpenAI prices
+                        </a>
+                        <a
+                          className="underline"
+                          href="https://platform.claude.com/docs/en/about-claude/pricing"
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          Claude prices
+                        </a>
+                      </div>
+                    </div>
+                  )}
+                </TooltipContent>
+              </Tooltip>
+              {(reserved > 0 || showLimit) && (
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                  <span>{reserved > 0 ? "Used + reserved" : ""}</span>
+                  {showLimit && (
+                    <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                      <span className="w-4 border-t-2 border-dashed border-[var(--chart-limit)]" />
+                      {limitLabel}
+                    </span>
+                  )}
+                </div>
+              )}
+              <ChartContainer
+                config={config}
+                className={cn(
+                  "w-full aspect-auto",
+                  budgetWindow ? "h-36" : "h-28",
+                )}
+              >
+                <AreaChart
+                  data={series}
+                  margin={{ top: 12, right: 6, bottom: 0, left: 6 }}
+                >
+                  <YAxis hide domain={[0, "auto"]} />
+                  <XAxis
+                    dataKey="at"
+                    tickFormatter={(at) => dateLabel(Number(at))}
+                    tickLine={false}
+                    axisLine={false}
+                    tickMargin={8}
+                    minTickGap={24}
+                  />
+                  <ChartTooltip
+                    content={
+                      <ChartTooltipContent
+                        labelFormatter={(_, payload) =>
+                          dateLabel(Number(payload[0]?.payload.at), true)
+                        }
+                        formatter={(value, name) => {
+                          const k = name as keyof typeof labels;
+                          return (
+                            <div className="flex w-full justify-between gap-8">
+                              <span>{labels[k]}</span>
+                              <span className="font-mono">
+                                {kind === "tokens"
+                                  ? compact(Number(value))
+                                  : money(Number(value))}
+                              </span>
+                            </div>
+                          );
+                        }}
+                      />
+                    }
+                  />
+                  {buckets
+                    .filter((k) =>
+                      rows.some(
+                        (r) => r[kind === "tokens" ? "tokens" : "cost"][k] > 0,
+                      ),
+                    )
+                    .map((k) => (
+                      <Area
+                        key={k}
+                        dataKey={k}
+                        stackId="total"
+                        type="monotone"
+                        stroke={`var(--color-${k})`}
+                        strokeWidth={1.75}
+                        fill={`var(--color-${k})`}
+                        fillOpacity={0.15}
+                        dot={rows.length === 1 ? { r: 3 } : false}
+                        activeDot={{ r: 3 }}
+                        isAnimationActive={false}
+                      />
+                    ))}
+                  {showLimit && (
+                    <ReferenceLine
+                      y={limit}
+                      stroke="var(--chart-limit)"
+                      strokeWidth={2}
+                      strokeDasharray="6 4"
+                      ifOverflow="extendDomain"
                     />
-                  ))}
-              </AreaChart>
-            </ChartContainer>
-          </CardContent>
-        </Card>
-      ))}
+                  )}
+                  {budget && (reserved > 0 || missingBudgetHistory) && (
+                    <ReferenceLine
+                      y={committed}
+                      stroke="var(--muted-foreground)"
+                      strokeWidth={1.5}
+                      strokeDasharray="3 3"
+                      ifOverflow="extendDomain"
+                      className="key-budget-reservation-line"
+                    />
+                  )}
+                </AreaChart>
+              </ChartContainer>
+            </CardContent>
+          </Card>
+        );
+      })}
     </section>
   );
 }
