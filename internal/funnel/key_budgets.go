@@ -188,10 +188,10 @@ func keyBudgetErrorStatus(err error) int {
 }
 
 func reserveKeyBudget(store *Store, keyID, reservationID, provider, model, path string, body []byte) ([]byte, error) {
-	return reserveTurnBudget(store, keyID, reservationID, provider, model, path, body, false)
+	return reserveTurnBudget(store, keyID, reservationID, provider, model, path, body, provider)
 }
 
-func reserveTurnBudget(store *Store, keyID, reservationID, provider, model, path string, body []byte, ws bool) ([]byte, error) {
+func reserveTurnBudget(store *Store, keyID, reservationID, provider, model, path string, body []byte, connectionID string) ([]byte, error) {
 	state := store.read()
 	key, ok := state.Keys[keyID]
 	if !ok {
@@ -216,7 +216,7 @@ func reserveTurnBudget(store *Store, keyID, reservationID, provider, model, path
 			}
 			admission := ensureBudgetAdmission(d, reservationID, keyID, now())
 			if current.BudgetMode == "actual" {
-				admission.estimateTurn(d, provider, model, body, ws)
+				admission.estimateTurn(d, connectionID, provider, model, body)
 			}
 			// Persist uncertainty before dispatch without an extra full-state
 			// write. Known pre-dispatch failures explicitly cancel it.
@@ -474,7 +474,7 @@ func reconcileBudgetReservation(d *diskState, id string) {
 	}
 	pending.Unknown = admission.Done || unknownTokens || unknownCost
 	if admission.Done && !admission.Settled {
-		if admission.EstimateTokens == 0 && admission.Dispatched && admission.AttemptTokens == 0 && d.Keys[admission.KeyID].BudgetMode == "actual" && (pending.UnboundedTokens || pending.UnboundedCost) {
+		if !admission.ConnectorEstimate && admission.Dispatched && admission.AttemptTokens == 0 && d.Keys[admission.KeyID].BudgetMode == "actual" && (admission.EstimateTokens > 0 || pending.UnboundedTokens || pending.UnboundedCost) {
 			admission.recoverEstimate(d, id)
 			d.KeyBudgetAdmissions[id] = admission
 		}

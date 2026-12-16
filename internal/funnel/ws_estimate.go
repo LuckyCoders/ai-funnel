@@ -4,56 +4,73 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
-	"time"
 )
 
 func (a *KeyBudgetAdmission) recoverEstimate(d *diskState, id string) {
-	if strings.HasPrefix(id, "actualws-") {
-		a.estimateTurn(d, "", "", nil, true)
-		return
-	}
-	for index := len(d.Requests) - 1; index >= 0; index-- {
-		request := d.Requests[index]
-		if request.KeyID != a.KeyID || (request.ID != id && request.ParentID != id) {
+	var source *RequestLog
+	socket, _, native := strings.Cut(strings.TrimPrefix(id, "actualws-"), "-")
+	native = native && strings.HasPrefix(id, "actualws-")
+	sameSocket := false
+	for index := range d.Requests {
+		request := &d.Requests[index]
+		if request.KeyID != a.KeyID || request.Model == "" || request.Provider == "" {
 			continue
 		}
-		if (request.Transport == "HTTP" || request.Transport == "SSE") && request.Provider != "" && request.Model != "" {
-			a.estimateTurn(d, request.Provider, request.Model, nil, false)
+		if request.ID == id || request.ParentID == id {
+			source = request
+			break
 		}
+		if !native || request.Transport != "WS" || request.Provider == "custom" || request.At.After(a.At) || !confirmedUsage(*request) {
+			continue
+		}
+		matches := strings.HasPrefix(request.ParentID, "actualws-"+socket+"-")
+		if source == nil || matches && !sameSocket || matches == sameSocket && request.At.After(source.At) {
+			source, sameSocket = request, matches
+		}
+	}
+	if source == nil {
 		return
 	}
+	a.estimateTurn(d, source.ConnectionID, source.Provider, source.Model, nil)
 }
 
-func (a *KeyBudgetAdmission) estimateTurn(d *diskState, provider, model string, body []byte, ws bool) {
+func historyEstimate(values []int64) int64 {
+	if len(values) == 0 {
+		return 0
+	}
+	slices.Sort(values)
+	if len(values) < 5 {
+		return values[(len(values)-1)/2]
+	}
+	return values[(9*len(values)-1)/10]
+}
+
+func (a *KeyBudgetAdmission) estimateTurn(d *diskState, connectionID, provider, model string, body []byte) {
 	var totals, costs []int64
-	for i := len(d.Requests) - 1; i >= 0 && len(totals) < 20; i-- {
-		r := d.Requests[i]
-		if ws && r.Transport != "WS" || !ws && r.Transport != "HTTP" && r.Transport != "SSE" {
+	for index := range d.Requests {
+		request := &d.Requests[index]
+		if request.ConnectionID != connectionID || request.Provider != provider || request.Model != model {
 			continue
 		}
-		if r.KeyID != a.KeyID || r.At.After(a.At) || a.At.Sub(r.At) > 72*time.Hour || !confirmedUsage(r) || r.UsageMissing || r.Tokens.Total <= 0 {
+		if connectionID == "" && request.KeyID != a.KeyID {
 			continue
 		}
-		if body == nil && model == "" {
-			provider, model = r.Provider, r.Model
-		}
-		if r.Model != model || r.Provider != provider {
+		if !confirmedUsage(*request) || request.UsageMissing || request.Tokens.Total <= 0 {
 			continue
 		}
-		totals = append(totals, r.Tokens.Total)
-		if r.Cost.Priced && r.Cost.Max > 0 {
-			costs = append(costs, usdMicrosCeil(r.Cost.Max))
+		totals = append(totals, request.Tokens.Total)
+		if request.Cost.Priced && request.Cost.Max > 0 {
+			costs = append(costs, usdMicrosCeil(request.Cost.Max))
 		}
 	}
-	p90 := func(v []int64) int64 {
-		if len(v) == 0 {
-			return 0
-		}
-		slices.Sort(v)
-		return v[(9*len(v)-1)/10]
+	if len(totals) > 0 {
+		a.EstimateTokens = historyEstimate(totals)
 	}
-	a.EstimateTokens, a.EstimateMicros = p90(totals), p90(costs)
-	if body == nil {
+	if len(costs) > 0 {
+		a.EstimateMicros = historyEstimate(costs)
+	}
+	a.ConnectorEstimate = true
+	if body == nil || a.EstimateMicros > 0 {
 		return
 	}
 	var hints struct {
@@ -65,14 +82,16 @@ func (a *KeyBudgetAdmission) estimateTurn(d *diskState, provider, model string, 
 	if hints.MaxOutput > 0 {
 		output = min(output, hints.MaxOutput)
 	}
-	input := (int64(len(body)) + 2) / 3
+	input := min(int64(128000), (int64(len(body))+2)/3)
 	t := Tokens{Input: input, Output: output, Total: input + output}
-	a.EstimateTokens = max(a.EstimateTokens, t.Total)
+	if a.EstimateTokens == 0 {
+		a.EstimateTokens = t.Total
+	}
 	price := estimateCost(provider, model, hints.Tier, t, a.At)
 	if !price.Priced {
 		price = estimateCost(provider, model, "", t, a.At)
 	}
 	if price.Priced {
-		a.EstimateMicros = max(a.EstimateMicros, usdMicrosCeil(price.Max))
+		a.EstimateMicros = usdMicrosCeil(price.Max)
 	}
 }

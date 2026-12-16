@@ -51,7 +51,7 @@ func (d *diskState) migrateBudgetAdmissions() bool {
 			changed = true
 		}
 		finishKeyBudget(d, id)
-		if after, exists := d.KeyBudgetReservations[id]; !exists || after != reservation {
+		if after, exists := d.KeyBudgetReservations[id]; !exists || after != reservation || d.KeyBudgetAdmissions[id] != admission {
 			changed = true
 		}
 	}

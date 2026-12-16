@@ -290,7 +290,7 @@ func (a *App) customWebsocket(c *gin.Context, conn Connection, grant Grant, keyI
 			if managedID != "" {
 				pending.ID = managedID
 			} else {
-				body, err = reserveTurnBudget(a.store, keyID, pending.ID, "custom", model, "/v1/responses", body, true)
+				body, err = reserveTurnBudget(a.store, keyID, pending.ID, "custom", model, "/v1/responses", body, conn.ID)
 			}
 			if err != nil {
 				releaseKeyRequestSlot(a.store, keyID)

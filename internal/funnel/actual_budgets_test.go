@@ -195,7 +195,7 @@ func TestWSHoldRestartAndLateReceipts(t *testing.T) {
 	}
 	for _, provider := range []string{"codex", "custom"} {
 		id := "turn-" + provider
-		if _, err = reserveTurnBudget(store, key.ID, id, provider, "gpt-6.3-astra", "/v1/responses", []byte(`{"previous_response_id":"resp_prev"}`), true); err != nil {
+		if _, err = reserveTurnBudget(store, key.ID, id, provider, "gpt-6.3-astra", "/v1/responses", []byte(`{"previous_response_id":"resp_prev"}`), provider); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok := store.read().KeyBudgetReservations[id]; ok {
@@ -306,5 +306,63 @@ func TestActualHTTPRecoveryAndLateReceipt(t *testing.T) {
 		if used.Tokens != 17 || used.CostMicros != 20000 || reserved != (KeyBudgetUsage{}) || len(state.KeyBudgetReservations) != 0 {
 			t.Fatal(used, reserved)
 		}
+	}
+}
+
+func TestConnectorEstimateAcrossKeysAndTransports(t *testing.T) {
+	at := now()
+	state := diskState{Keys: map[string]Key{"target": {ID: "target", BudgetMode: "actual"}}}
+	sample := RequestLog{KeyID: "other", ConnectionID: "one", Provider: "custom", Model: "model", Transport: "SSE", At: at.Add(-100 * time.Hour), Status: 200, Tokens: &Tokens{Total: 120}, Cost: &Cost{Priced: true, Max: 0.03}}
+	for index := 0; index < 30; index++ {
+		state.Requests = append(state.Requests, sample)
+	}
+	for _, field := range []string{"connection", "model", "missing", "estimated", "failed"} {
+		bad := sample
+		bad.Cost = &Cost{Priced: true, Max: 100}
+		switch field {
+		case "connection":
+			bad.ConnectionID = "two"
+		case "model":
+			bad.Model = "another"
+		case "missing":
+			bad.UsageMissing = true
+		case "estimated":
+			bad.Cost.Estimated = true
+		case "failed":
+			bad.Status = 500
+		}
+		state.Requests = append(state.Requests, bad)
+	}
+	admission := ensureBudgetAdmission(&state, "request", "target", at)
+	admission.estimateTurn(&state, "one", "custom", "model", bytes.Repeat([]byte(" "), 1000000))
+	if admission.EstimateTokens != 120 || admission.EstimateMicros != 30000 {
+		t.Fatal(admission)
+	}
+	fallback := KeyBudgetAdmission{}
+	fallback.estimateTurn(&state, "two", "codex", "gpt-6.3-astra", bytes.Repeat([]byte(" "), 1000000))
+	if fallback.EstimateTokens != 129024 || fallback.EstimateMicros <= 0 {
+		t.Fatal(fallback)
+	}
+}
+
+func TestConnectorRepricesOldActualHoldsOnce(t *testing.T) {
+	at := now()
+	state := diskState{Keys: map[string]Key{"target": {ID: "target", BudgetMode: "actual"}}}
+	sample := RequestLog{KeyID: "target", ConnectionID: "codex", Provider: "codex", Model: "model", Transport: "WS", At: at.Add(-time.Minute), Status: 200, Tokens: &Tokens{Total: 120}, Cost: &Cost{Priced: true, Max: 0.03}}
+	state.Requests = []RequestLog{sample}
+	id := "actualws-socket-turn"
+	admission := ensureBudgetAdmission(&state, id, "target", at)
+	admission.Dispatched, admission.Done, admission.ExpectedAttempts = true, true, 2
+	admission.EstimateMicros, admission.EstimateTokens = 54000000, 3400000
+	state.KeyBudgetAdmissions[id] = admission
+	state.KeyBudgetReservations = map[string]KeyBudgetReservation{id: {KeyID: "target", At: at, Unknown: true, CostMicros: 108000000, Tokens: 6800000}}
+	state.migrateBudgetAdmissions()
+	hold := state.KeyBudgetReservations[id]
+	if hold.CostMicros != 60000 || hold.Tokens != 240 {
+		t.Fatal(hold)
+	}
+	sample.Cost.Max = 10
+	if state.migrateBudgetAdmissions() || state.KeyBudgetReservations[id] != hold {
+		t.Fatal("hold drifted on restart")
 	}
 }

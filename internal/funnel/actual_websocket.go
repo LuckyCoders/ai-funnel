@@ -97,7 +97,7 @@ func (a *App) actualWebsocket(c *gin.Context, conn Connection, grant Grant, keyI
 				continue
 			}
 			id := socketID + "-" + token()[:24]
-			body, err = reserveTurnBudget(a.store, keyID, id, conn.Provider, nextModel, path, body, true)
+			body, err = reserveTurnBudget(a.store, keyID, id, conn.Provider, nextModel, path, body, conn.ID)
 			if err != nil {
 				releaseKeyRequestSlot(a.store, keyID)
 				_ = websocketBudgetError(downstream, err)

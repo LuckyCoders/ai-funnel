@@ -503,7 +503,7 @@ func (a *App) serveAuthorizedProvider(c *gin.Context, conn Connection, grant Gra
 	}
 
 	if c.Request.Method == http.MethodPost && !strings.HasSuffix(path, "/count_tokens") {
-		boundedBody, err := reserveKeyBudget(a.store, keyID, requestID, provider, model, path, body)
+		boundedBody, err := reserveTurnBudget(a.store, keyID, requestID, provider, model, path, body, conn.ID)
 		if err != nil {
 			releaseKeyRequestSlot(a.store, keyID)
 			failKeyBudget(c, err)

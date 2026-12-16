@@ -637,7 +637,7 @@ func (a *App) customProvider(c *gin.Context, conn Connection, grant Grant, keyID
 		return
 	}
 	if c.Request.Method == http.MethodPost {
-		boundedBody, err := reserveKeyBudget(a.store, keyID, requestID, conn.Provider, model, path, body)
+		boundedBody, err := reserveTurnBudget(a.store, keyID, requestID, conn.Provider, model, path, body, conn.ID)
 		if err != nil {
 			releaseKeyRequestSlot(a.store, keyID)
 			failKeyBudget(c, err)
