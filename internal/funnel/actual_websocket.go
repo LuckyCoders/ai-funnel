@@ -63,11 +63,13 @@ func (a *App) actualWebsocket(c *gin.Context, conn Connection, grant Grant, keyI
 	defer close(done)
 	clients := customWebsocketRead(downstream, done, func() int64 { return a.store.providerBodyLimit(bearer(c.Request)) })
 	frames := customWebsocketRead(upstream, done)
-	model, pending := "", ""
+	model, pending, responseID := "", "", ""
+	awaitingSuccessor := false
 	finish := func() {
+		awaitingSuccessor = false
 		if pending != "" {
 			_ = a.store.change(func(d *diskState) error { finishKeyBudget(d, pending); return nil })
-			pending = ""
+			pending, responseID = "", ""
 		}
 	}
 	defer finish()
@@ -77,9 +79,44 @@ func (a *App) actualWebsocket(c *gin.Context, conn Connection, grant Grant, keyI
 			if frame.err != nil {
 				return
 			}
+			if frame.kind != websocket.TextMessage {
+				_ = customWebsocketError(downstream, 400, "Supply a JSON text message.")
+				continue
+			}
+			var control struct {
+				Type       string `json:"type"`
+				ResponseID string `json:"response_id"`
+				PreviousID string `json:"previous_response_id"`
+				Model      string `json:"model"`
+			}
+			if json.Unmarshal(frame.body, &control) == nil && (control.Type == "response.interrupt" || control.Type == "response.steer") {
+				if !plainPolicyFields(frame.body, "type", "response_id", "previous_response_id") || (control.Model != "" && control.Model != model) {
+					_ = customWebsocketError(downstream, 400, "Control events cannot change the active model or repeat routing fields.")
+					continue
+				}
+				target := control.ResponseID
+				if control.Type == "response.steer" {
+					target = control.PreviousID
+				}
+				if pending == "" || responseID == "" || target != responseID {
+					_ = customWebsocketError(downstream, 409, "This event must target the active response on this WebSocket.")
+					continue
+				}
+				if control.Type == "response.steer" {
+					key := a.store.read().Keys[keyID]
+					if key.BudgetMode != "actual" {
+						_ = customWebsocketError(downstream, 409, "Budget mode changed. Reconnect this WebSocket.")
+						return
+					}
+				}
+				if customWebsocketWrite(upstream, frame.body) != nil {
+					return
+				}
+				continue
+			}
 			nextModel, body, requestErr := customWebsocketRequest(frame.body, model)
-			if frame.kind != websocket.TextMessage || requestErr != nil {
-				_ = customWebsocketError(downstream, 400, "Use response.create or response.append with a model.")
+			if requestErr != nil {
+				_ = customWebsocketError(downstream, 400, requestErr.Error())
 				continue
 			}
 			if pending != "" {
@@ -112,8 +149,30 @@ func (a *App) actualWebsocket(c *gin.Context, conn Connection, grant Grant, keyI
 				return
 			}
 			var event map[string]any
-			if json.Unmarshal(frame.body, &event) == nil && customResponseStatus(event) != "" {
-				finish()
+			if json.Unmarshal(frame.body, &event) == nil {
+				kind := str(event["type"])
+				response, _ := event["response"].(map[string]any)
+				switch kind {
+				case "response.steer.accepted":
+					awaitingSuccessor = true
+				case "response.steer.pending", "response.steer.failed":
+					awaitingSuccessor = false
+					if responseID == "" {
+						finish()
+					}
+				case "response.created", "response.in_progress":
+					if id := str(response["id"]); id != "" && id != responseID {
+						responseID, awaitingSuccessor = id, false
+					}
+				default:
+					if !strings.HasPrefix(kind, "response.steer.") && customResponseStatus(event) != "" {
+						if awaitingSuccessor && (kind == "response.completed" || kind == "response.incomplete") {
+							responseID = ""
+						} else {
+							finish()
+						}
+					}
+				}
 			}
 			if customWebsocketWrite(downstream, frame.body) != nil {
 				return

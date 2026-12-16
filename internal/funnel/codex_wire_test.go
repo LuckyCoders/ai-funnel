@@ -49,7 +49,42 @@ func TestCodexWireContinuation(t *testing.T) {
 				return
 			}
 			frames <- frame
+			if i == 1 {
+				if ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"resp_wire_1","status":"in_progress","output":[]}}`)) != nil {
+					return
+				}
+				var steer, interrupt map[string]any
+				if ws.ReadJSON(&steer) != nil {
+					return
+				}
+				if steer["type"] != "response.steer" || steer["input"] != "clarify" || steer["previous_response_id"] != "resp_wire_1" || steer["event_id"] != "steer_1" {
+					t.Errorf("unexpected steer: %v", steer)
+					return
+				}
+				if ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.steer.accepted","steer":{"id":"st1","previous_response_id":"resp_wire_1"}}`)) != nil {
+					return
+				}
+				if ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.incomplete","response":{"id":"resp_wire_1","status":"incomplete","incomplete_details":{"reason":"interrupted"},"output":[],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}`)) != nil {
+					return
+				}
+				if ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"resp_steered","previous_response_id":"resp_wire_1","status":"in_progress","output":[]}}`)) != nil {
+					return
+				}
+				if ws.ReadJSON(&interrupt) != nil {
+					return
+				}
+				if interrupt["type"] != "response.interrupt" || interrupt["response_id"] != "resp_steered" {
+					t.Errorf("unexpected interrupt: %v", interrupt)
+					return
+				}
+			}
 			response := map[string]any{"id": fmt.Sprintf("resp_wire_%d", i), "object": "response", "model": frame["model"], "status": "completed", "output": []any{}, "usage": map[string]int{"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}
+			if i == 1 {
+				response["id"] = "resp_steered"
+				response["previous_response_id"] = "resp_wire_1"
+			} else if ws.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": response["id"], "status": "in_progress", "output": []any{}}}) != nil {
+				return
+			}
 			if e := ws.WriteJSON(map[string]any{"type": "response.completed", "response": response}); e != nil {
 				return
 			}
@@ -68,7 +103,7 @@ func TestCodexWireContinuation(t *testing.T) {
 	}
 	if err = store.change(func(d *diskState) error {
 		d.Connections["codex"] = Connection{ID: "codex", Provider: "codex", Name: "Codex", Enabled: true}
-		limit := int64(30)
+		limit := int64(45)
 		d.Keys["wire"] = Key{ID: "wire", Enabled: true, Hash: digest("fixture-client"), Grants: []Grant{{ConnectionID: "codex"}}, BudgetMode: "actual", WeeklyTokenLimit: &limit}
 		return nil
 	}); err != nil {
@@ -133,22 +168,40 @@ func TestCodexWireContinuation(t *testing.T) {
 	for turn := 1; turn <= 2; turn++ {
 		req := map[string]any{"type": "response.create", "model": model, "prompt_cache_key": "wire-cache", "input": []any{map[string]string{"role": "user", "content": fmt.Sprintf("turn%d", turn)}}}
 		if turn == 2 {
-			req["previous_response_id"] = "resp_wire_1"
+			req["previous_response_id"] = "resp_steered"
 		}
 		if err = ws.WriteJSON(req); err != nil {
 			t.Fatal(err)
+		}
+		if turn == 1 {
+			customWSRead(t, ws, "response.created", 0)
+			customWSSend(t, ws, `{"type":"response.steer","previous_response_id":"wrong","input":"no"}`)
+			customWSRead(t, ws, "error", 409)
+			customWSSend(t, ws, `{"type":"response.steer","previous_response_id":"resp_wire_1","input":"clarify","event_id":"steer_1"}`)
+			customWSRead(t, ws, "response.steer.accepted", 0)
+			state := store.read()
+			if len(state.KeyBudgetAdmissions) != 1 || state.Usage[usageID("wire")] != 1 {
+				t.Fatal("control frame charged as a new turn")
+			}
+			for _, admission := range state.KeyBudgetAdmissions {
+				if admission.Done {
+					t.Fatal("steer closed the active turn")
+				}
+			}
+			customWSRead(t, ws, "response.created", 0)
+			customWSSend(t, ws, `{"type":"response.interrupt","response_id":"resp_steered"}`)
 		}
 		customWSRead(t, ws, "response.completed", 0)
 		frame := <-frames
 		input, _ := json.Marshal(frame["input"])
 		t.Logf("turn %d, parent=%v, input=%s, cache=%v", turn, frame["previous_response_id"], input, frame["prompt_cache_key"])
-		if frame["prompt_cache_key"] != "wire-cache" || turn == 2 && (connections.Load() != 1 || frame["previous_response_id"] != "resp_wire_1" || strings.Contains(string(input), "turn1") || !strings.Contains(string(input), "turn2")) {
+		if frame["prompt_cache_key"] != "wire-cache" || turn == 2 && (connections.Load() != 1 || frame["previous_response_id"] != "resp_steered" || strings.Contains(string(input), "turn1") || !strings.Contains(string(input), "turn2")) {
 			t.Fatal("lost continuation or replayed prior input")
 		}
 		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 			d := store.read()
 			used, _, _ := weeklyBudgetUsage(d, "wire", now())
-			if used.Tokens == int64(15*turn) && len(d.KeyBudgetReservations) == 0 {
+			if used.Tokens == int64(15*(turn+1)) && len(d.KeyBudgetReservations) == 0 {
 				break
 			}
 			if time.Now().After(deadline) {

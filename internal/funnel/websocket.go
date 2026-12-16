@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"sync/atomic"
 
 	"github.com/gin-gonic/gin"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers/openai"
 	core "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
@@ -90,5 +93,18 @@ func (a *App) websocket(c *gin.Context, conn Connection, grant Grant, keyID stri
 	c.Request = c.Request.WithContext(ctx)
 	c.Set("userApiKey", principal)
 	c.Status(http.StatusSwitchingProtocols)
-	a.responses.ResponsesWebsocket(c)
+	responses := a.responses
+	executor, _ := a.core.Executor("codex")
+	_, supportsControl := executor.(interface {
+		InterruptExecutionSession(context.Context, string, []byte) error
+	})
+	if !strings.HasPrefix(policy.budgetRequestID, "actualws-") || !supportsControl {
+		cfg := *a.base.CurrentConfig()
+		cfg.CodexResponseSteering = false
+		base := handlers.NewBaseAPIHandlers(&cfg, a.core)
+		base.PluginHost, base.ModelRouterHost = a.base.PluginHost, a.base.ModelRouterHost
+		responses = openai.NewOpenAIResponsesAPIHandler(base)
+		responses.AccessManager = a.responses.AccessManager
+	}
+	responses.ResponsesWebsocket(c)
 }
