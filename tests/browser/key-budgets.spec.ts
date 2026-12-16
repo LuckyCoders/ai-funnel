@@ -179,27 +179,27 @@ test("key budgets preserve zero, remove limits and show unresolved reservations"
     ),
   ).toBe(true);
   await page.getByRole("tab", { name: "Settings", exact: true }).click();
-  const dailyTokens = page.getByRole("spinbutton", {
+  const dailyTokens = page.getByRole("textbox", {
     name: "Tokens per day",
     exact: true,
   });
-  const monthlyTokens = page.getByRole("spinbutton", {
+  const monthlyTokens = page.getByRole("textbox", {
     name: "Tokens per month",
     exact: true,
   });
-  const weeklyTokens = page.getByRole("spinbutton", {
+  const weeklyTokens = page.getByRole("textbox", {
     name: "Tokens per week",
     exact: true,
   });
-  const weeklyCost = page.getByRole("spinbutton", {
+  const weeklyCost = page.getByRole("textbox", {
     name: "Estimated cost per week (USD)",
     exact: true,
   });
-  const dailyCost = page.getByRole("spinbutton", {
+  const dailyCost = page.getByRole("textbox", {
     name: "Estimated cost per day (USD)",
     exact: true,
   });
-  const monthlyCost = page.getByRole("spinbutton", {
+  const monthlyCost = page.getByRole("textbox", {
     name: "Estimated cost per month (USD)",
     exact: true,
   });
@@ -207,6 +207,12 @@ test("key budgets preserve zero, remove limits and show unresolved reservations"
   await expect(dailyTokens).toHaveValue("1000");
   await expect(weeklyTokens).toHaveValue("2000");
   await expect(weeklyCost).toHaveValue("0.02");
+  await weeklyTokens.fill("12B");
+  await expect(page.getByText("12,000,000,000", { exact: true })).toBeVisible();
+  await weeklyTokens.fill("20000000");
+  await expect(page.getByText("20M", { exact: true })).toBeVisible();
+  await weeklyTokens.fill("10x");
+  await expect(weeklyTokens).toHaveAttribute("aria-invalid", "true");
   await weeklyTokens.fill("0");
   await weeklyCost.fill("");
   await dailyTokens.fill("0");
@@ -231,6 +237,16 @@ test("key budgets preserve zero, remove limits and show unresolved reservations"
   await expect(monthlyCost).toHaveValue("");
   await expect(weeklyTokens).toHaveValue("0");
   await expect(weeklyCost).toHaveValue("");
+  await weeklyTokens.fill("12b");
+  await dailyTokens.fill("10K");
+  await monthlyTokens.fill("1.5M");
+  await save.click();
+  await expect(save).toBeDisabled();
+  expect(updates[1]).toMatchObject({
+    dailyTokenLimit: 10000,
+    weeklyTokenLimit: 12000000000,
+    monthlyTokenLimit: 1500000,
+  });
   expect(chartReads).toBe(2); // Inline charts load on each Usage mount, including reload.
   await page.getByRole("tab", { name: "Usage", exact: true }).click();
   await page.getByRole("button", { name: "Settle usage", exact: true }).click();

@@ -1,3 +1,4 @@
+import { LimitInput, limitValue, parseLimit } from "./limit-input";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { ConnectionRouting } from "./connection-routing";
 import { HugeiconsIcon as Icon } from "@hugeicons/react";
@@ -420,31 +421,20 @@ export function KeyForm({
     e.preventDefault();
     setBusy(true);
     setError("");
-    const data = Object.fromEntries(new FormData(e.currentTarget));
+    const formData = new FormData(e.currentTarget);
+    const data = Object.fromEntries(formData);
     try {
       const settings = {
         name: data.name,
         budgetMode: actualBudget ? "actual" : "strict",
         grants,
-        dailyLimit: data.dailyLimit ? Number(data.dailyLimit) : null,
-        weeklyTokenLimit: data.weeklyTokenLimit
-          ? Number(data.weeklyTokenLimit)
-          : null,
-        weeklyCostLimitUSD: data.weeklyCostLimitUSD
-          ? Number(data.weeklyCostLimitUSD)
-          : null,
-        dailyTokenLimit: data.dailyTokenLimit
-          ? Number(data.dailyTokenLimit)
-          : null,
-        monthlyTokenLimit: data.monthlyTokenLimit
-          ? Number(data.monthlyTokenLimit)
-          : null,
-        dailyCostLimitUSD: data.dailyCostLimitUSD
-          ? Number(data.dailyCostLimitUSD)
-          : null,
-        monthlyCostLimitUSD: data.monthlyCostLimitUSD
-          ? Number(data.monthlyCostLimitUSD)
-          : null,
+        dailyLimit: limitValue(formData, "dailyLimit"),
+        weeklyTokenLimit: limitValue(formData, "weeklyTokenLimit"),
+        weeklyCostLimitUSD: limitValue(formData, "weeklyCostLimitUSD"),
+        dailyTokenLimit: limitValue(formData, "dailyTokenLimit"),
+        monthlyTokenLimit: limitValue(formData, "monthlyTokenLimit"),
+        dailyCostLimitUSD: limitValue(formData, "dailyCostLimitUSD"),
+        monthlyCostLimitUSD: limitValue(formData, "monthlyCostLimitUSD"),
         maxRequestBodyMiB: data.maxRequestBodyMiB
           ? Number(data.maxRequestBodyMiB)
           : null,
@@ -529,13 +519,19 @@ export function KeyForm({
     !clientKey ||
     name !== clientKey.name ||
     actualBudget !== (clientKey.budgetMode === "actual") ||
-    dailyLimit !== String(clientKey.dailyLimit ?? "") ||
-    dailyTokenLimit !== String(clientKey.dailyTokenLimit ?? "") ||
-    monthlyTokenLimit !== String(clientKey.monthlyTokenLimit ?? "") ||
-    weeklyTokenLimit !== String(clientKey.weeklyTokenLimit ?? "") ||
-    weeklyCostLimitUSD !== String(clientKey.weeklyCostLimitUSD ?? "") ||
-    dailyCostLimitUSD !== String(clientKey.dailyCostLimitUSD ?? "") ||
-    monthlyCostLimitUSD !== String(clientKey.monthlyCostLimitUSD ?? "") ||
+    parseLimit(dailyLimit, "dailyLimit") !== (clientKey.dailyLimit ?? null) ||
+    parseLimit(dailyTokenLimit, "dailyTokenLimit") !==
+      (clientKey.dailyTokenLimit ?? null) ||
+    parseLimit(monthlyTokenLimit, "monthlyTokenLimit") !==
+      (clientKey.monthlyTokenLimit ?? null) ||
+    parseLimit(weeklyTokenLimit, "weeklyTokenLimit") !==
+      (clientKey.weeklyTokenLimit ?? null) ||
+    parseLimit(weeklyCostLimitUSD, "weeklyCostLimitUSD") !==
+      (clientKey.weeklyCostLimitUSD ?? null) ||
+    parseLimit(dailyCostLimitUSD, "dailyCostLimitUSD") !==
+      (clientKey.dailyCostLimitUSD ?? null) ||
+    parseLimit(monthlyCostLimitUSD, "monthlyCostLimitUSD") !==
+      (clientKey.monthlyCostLimitUSD ?? null) ||
     requestBodyLimit !== String(clientKey.maxRequestBodyMiB ?? "") ||
     expiresAt !== (clientKey.expiresAt?.slice(0, 10) ?? "") ||
     JSON.stringify(grants) !== JSON.stringify(clientKey.grants);
@@ -636,15 +632,11 @@ export function KeyForm({
             <FieldLabel htmlFor={`${formId}-daily-limit`}>
               Requests per day
             </FieldLabel>
-            <Input
+            <LimitInput
               id={`${formId}-daily-limit`}
               name="dailyLimit"
-              type="number"
-              min="1"
-              step="1"
-              placeholder="No limit"
               value={dailyLimit}
-              onChange={(e) => setDailyLimit(e.target.value)}
+              onChange={setDailyLimit}
               disabled={busy}
             />
           </Field>
@@ -670,15 +662,11 @@ export function KeyForm({
             <FieldLabel htmlFor={`${formId}-daily-token-limit`}>
               Tokens per day
             </FieldLabel>
-            <Input
+            <LimitInput
               id={`${formId}-daily-token-limit`}
               name="dailyTokenLimit"
-              type="number"
-              min="0"
-              step="1"
-              placeholder="No limit"
               value={dailyTokenLimit}
-              onChange={(e) => setDailyTokenLimit(e.target.value)}
+              onChange={setDailyTokenLimit}
               disabled={busy}
             />
           </Field>
@@ -686,15 +674,11 @@ export function KeyForm({
             <FieldLabel htmlFor={`${formId}-weekly-token-limit`}>
               Tokens per week
             </FieldLabel>
-            <Input
+            <LimitInput
               id={`${formId}-weekly-token-limit`}
               name="weeklyTokenLimit"
-              type="number"
-              min="0"
-              step="1"
-              placeholder="No limit"
               value={weeklyTokenLimit}
-              onChange={(e) => setWeeklyTokenLimit(e.target.value)}
+              onChange={setWeeklyTokenLimit}
               disabled={busy}
             />
           </Field>
@@ -702,15 +686,11 @@ export function KeyForm({
             <FieldLabel htmlFor={`${formId}-monthly-token-limit`}>
               Tokens per month
             </FieldLabel>
-            <Input
+            <LimitInput
               id={`${formId}-monthly-token-limit`}
               name="monthlyTokenLimit"
-              type="number"
-              min="0"
-              step="1"
-              placeholder="No limit"
               value={monthlyTokenLimit}
-              onChange={(e) => setMonthlyTokenLimit(e.target.value)}
+              onChange={setMonthlyTokenLimit}
               disabled={busy}
             />
           </Field>
@@ -729,8 +709,8 @@ export function KeyForm({
             <FieldDescription>
               Allow conversation continuations without an output cap from
               Funnel. New requests stop when recorded usage reaches a limit;
-              in-flight requests can exceed it. Missing usage requires
-              reconciliation.
+              in-flight requests can exceed it. Missing usage uses an estimate
+              when available.
             </FieldDescription>
           </FieldContent>
         </Field>
@@ -738,22 +718,19 @@ export function KeyForm({
           {actualBudget
             ? "Budgets use recorded usage across HTTP, SSE and WebSockets."
             : "Strict budgets reserve usage before dispatch, require self-contained text and cap output at 8,192 tokens or a lower requested limit."}{" "}
-          Weekly budgets reset on Monday at 00:00 UTC.
+          Weekly budgets reset on Monday at 00:00 UTC. Limits accept K, M or B
+          (e.g. 1.5M).
         </FieldDescription>
         <FieldGroup className={cn(inline ? "gap-6" : "sm:flex-row")}>
           <Field className={rowLayout}>
             <FieldLabel htmlFor={`${formId}-daily-cost-limit`}>
               Estimated cost per day (USD)
             </FieldLabel>
-            <Input
+            <LimitInput
               id={`${formId}-daily-cost-limit`}
               name="dailyCostLimitUSD"
-              type="number"
-              min="0"
-              step="0.000001"
-              placeholder="No limit"
               value={dailyCostLimitUSD}
-              onChange={(e) => setDailyCostLimitUSD(e.target.value)}
+              onChange={setDailyCostLimitUSD}
               disabled={busy}
             />
           </Field>
@@ -761,15 +738,11 @@ export function KeyForm({
             <FieldLabel htmlFor={`${formId}-weekly-cost-limit`}>
               Estimated cost per week (USD)
             </FieldLabel>
-            <Input
+            <LimitInput
               id={`${formId}-weekly-cost-limit`}
               name="weeklyCostLimitUSD"
-              type="number"
-              min="0"
-              step="0.000001"
-              placeholder="No limit"
               value={weeklyCostLimitUSD}
-              onChange={(e) => setWeeklyCostLimitUSD(e.target.value)}
+              onChange={setWeeklyCostLimitUSD}
               disabled={busy}
             />
           </Field>
@@ -777,15 +750,11 @@ export function KeyForm({
             <FieldLabel htmlFor={`${formId}-monthly-cost-limit`}>
               Estimated cost per month (USD)
             </FieldLabel>
-            <Input
+            <LimitInput
               id={`${formId}-monthly-cost-limit`}
               name="monthlyCostLimitUSD"
-              type="number"
-              min="0"
-              step="0.000001"
-              placeholder="No limit"
               value={monthlyCostLimitUSD}
-              onChange={(e) => setMonthlyCostLimitUSD(e.target.value)}
+              onChange={setMonthlyCostLimitUSD}
               disabled={busy}
             />
           </Field>
