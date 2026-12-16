@@ -27,6 +27,28 @@ func TestKeyQuotaEndpointIsolationAndAccounting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dashboard := keyRouteCall(app, "GET", "/api/state", app.store.Admin, "")
+	var state struct {
+		Keys []struct {
+			ID     string
+			Quotas []keyQuota
+		}
+	}
+	if err := json.Unmarshal(dashboard.Body.Bytes(), &state); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, key := range state.Keys {
+		if key.ID == "one" {
+			found = true
+			if len(key.Quotas) != 3 || *key.Quotas[0].UsedPercent != 30 || *key.Quotas[1].UsedPercent != 50 {
+				t.Fatal(key.Quotas)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("key missing from dashboard")
+	}
 	for _, path := range []string{"/keys/one/v1/usage/me", "/providers/custom/alpha/v1/usage/me"} {
 		response := keyRouteCall(app, "GET", path, "client-one", "")
 		if response.Code != 200 {

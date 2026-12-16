@@ -1,6 +1,42 @@
 import { expect, test } from "@playwright/test";
 import { keyChartFixture } from "./fixtures/key-chart-limits.ts";
 
+test("sidebar quota badges change tint at each threshold", async ({ page }) => {
+  const fixture = keyChartFixture();
+  const cases = [
+    [49.9, "bg-success/15"],
+    [50, "bg-sky-500/15"],
+    [80, "bg-warning/15"],
+    [100, "bg-destructive/10"],
+    [null, "bg-destructive/10"],
+  ] as const;
+  const keys = cases.map(([usedPercent], index) => ({
+    ...fixture.clientKey,
+    id: `key-${index}`,
+    name: `Key ${index}`,
+    quotas: [{ id: "weekly_token_limit", usedPercent }],
+  }));
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    await route.fulfill({
+      json: path.endsWith("/session")
+        ? { authenticated: true }
+        : path.endsWith("/usage") || path.endsWith("/budgets")
+          ? fixture.usage
+          : { ...fixture.state, keys },
+    });
+  });
+  await page.goto("/keys");
+  for (const [percent, tint] of cases) {
+    const label = percent === null ? "Unknown" : `${percent}%`;
+    const badge = page.locator(
+      `button span[title="weekly token limit: ${label} including reservations"]`,
+    );
+    await expect(badge).toContainClass(tint);
+    await expect(badge).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  }
+});
+
 for (const [name, timestamp, period] of [
   ["Monday", "2026-12-14T12:00:00Z", "Week"],
   ["first day of month", "2026-12-01T12:00:00Z", "Month"],

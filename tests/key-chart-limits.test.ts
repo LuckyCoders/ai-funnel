@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   keyChartWindow,
+  closestQuota,
+  quotaLabel,
+  quotaPercent,
   keyChartHistory,
   keyChartUsage,
   usageChartSeries,
@@ -138,4 +141,18 @@ test("budget snapshots select the matching calendar period without adding unknow
   assert.equal(keyChartUsage("7d", { week }), week);
   assert.equal(keyChartUsage("today", { week }), undefined);
   assert.equal(week.used.costMicros + week.reserved.costMicros, 32920125);
+});
+
+test("quota summary uses the closest cap, never a sum or an average", () => {
+  assert.equal(closestQuota([]), undefined);
+  const tokens = { id: "daily_token_limit", usedPercent: 30 };
+  const cost = { id: "weekly_cost_limit", usedPercent: 85 };
+  const unknown = { id: "monthly_cost_limit", usedPercent: null };
+  assert.equal(closestQuota([tokens]), tokens);
+  assert.equal(closestQuota([tokens, cost]), cost);
+  assert.equal(closestQuota([unknown, cost]), unknown);
+  assert.equal(quotaLabel(null), "Unknown");
+  assert.equal(quotaLabel(quotaPercent(0, 0)), "100%");
+  assert.equal(quotaLabel(quotaPercent(101, 100)), "100%");
+  assert.equal(quotaLabel(quotaPercent(9999, 10000)), ">99.9%");
 });

@@ -34,6 +34,7 @@ export interface PendingBudget {
 }
 
 export interface BudgetSettlement {
+  estimated?: boolean;
   id: string;
   requestId: string;
   at: string;
@@ -137,6 +138,7 @@ export function BudgetReconciliation({
             {settlements.slice(0, 20).map((item) => (
               <div key={item.id} className="flex flex-col gap-1">
                 <p>
+                  {item.estimated && "Estimated · "}
                   {new Date(item.at).toLocaleString()} ·{" "}
                   {item.tokens.toLocaleString()} tokens ·{" "}
                   {money(item.costMicros / 1_000_000)}

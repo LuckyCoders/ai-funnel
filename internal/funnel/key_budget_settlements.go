@@ -2,7 +2,6 @@ package funnel
 
 import (
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 	"time"
@@ -46,6 +45,7 @@ func (d *diskState) migrateBudgetAdmissions() bool {
 		}
 		admission := ensureBudgetAdmission(d, id, reservation.KeyID, at)
 		if !admission.Done {
+			admission.FinishedUnix = now().Unix()
 			admission.Done = true
 			d.KeyBudgetAdmissions[id] = admission
 			changed = true
@@ -63,7 +63,7 @@ func (d *diskState) migrateBudgetAdmissions() bool {
 			changed = true
 		}
 	}
-	return changed
+	return d.closeEstimates(now()) || changed
 }
 
 func (a *App) settleBudget(c *gin.Context, keyID, requestID string) {
@@ -115,15 +115,9 @@ func (a *App) settleBudget(c *gin.Context, keyID, requestID string) {
 			status = 409
 			return fmt.Errorf("Only completed or interrupted requests can be settled.")
 		}
-		for _, period := range []string{budgetDayKey(keyID, pending.Day), budgetMonthKey(keyID, pending.Month)} {
-			used := d.KeyBudgetUsage[period]
-			if *input.Tokens > math.MaxInt64-used.Tokens || *input.CostMicros > math.MaxInt64-used.CostMicros {
-				status = 400
-				return fmt.Errorf("Settlement amount exceeds the supported range.")
-			}
-			used.Tokens += *input.Tokens
-			used.CostMicros += *input.CostMicros
-			d.KeyBudgetUsage[period] = used
+		if !d.applyBudgetAmount(pending, *input.Tokens, *input.CostMicros) {
+			status = 400
+			return fmt.Errorf("Settlement amount exceeds the supported range.")
 		}
 		if d.KeyBudgetSettlements == nil {
 			d.KeyBudgetSettlements = map[string]KeyBudgetSettlement{}

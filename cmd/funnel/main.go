@@ -80,6 +80,9 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if err := store.CloseDueBudgetEstimates(time.Now().UTC()); err != nil {
+					log.Printf("ai-funnel: could not save budget estimates: %v", err)
+				}
 				app.CheckExpiringResets(ctx)
 			}
 		}

@@ -517,6 +517,15 @@ func (a *App) serveAuthorizedProvider(c *gin.Context, conn Connection, grant Gra
 		if c.Request.Method == http.MethodGet && entry.Status == 200 {
 			entry.Tokens, entry.Cost = modelDiscoveryUsage()
 		}
+		if c.Request.Method == http.MethodPost && !strings.HasSuffix(path, "/count_tokens") {
+			if strings.Contains(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
+				entry.Transport = "SSE"
+			}
+			if c.Request.Context().Err() != nil {
+				entry.ErrorCode = "downstream_cancelled"
+				entry.UsageMissing = true
+			}
+		}
 		a.logRequest(entry)
 	}()
 

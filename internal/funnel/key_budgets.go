@@ -373,6 +373,19 @@ func recordKeyBudget(d *diskState, r RequestLog) {
 	} // Explicit audited settlement is final.
 	tokensKnown := r.Tokens != nil && !r.UsageMissing && (r.Cost == nil || !r.Cost.Estimated) && !missingCustomUsage(r)
 	costKnown := r.Cost != nil && r.Cost.Priced && !r.Cost.Estimated && !r.UsageMissing
+	if estimate, ok := d.KeyBudgetSettlements[id]; ok && estimate.Estimated {
+		if recorded && !(tokensKnown && !previous.TokensKnown || costKnown && !previous.CostKnown) {
+			return
+		}
+		if !d.applyBudgetAmount(estimate.Reservation, -estimate.Tokens, -estimate.CostMicros) {
+			return
+		}
+		delete(d.KeyBudgetSettlements, id)
+		if d.KeyBudgetReservations == nil {
+			d.KeyBudgetReservations = map[string]KeyBudgetReservation{}
+		}
+		d.KeyBudgetReservations[id] = estimate.Reservation
+	}
 	tokens, cost := int64(0), int64(0)
 	if tokensKnown && !previous.TokensKnown {
 		tokens = r.Tokens.Total
@@ -474,7 +487,7 @@ func reconcileBudgetReservation(d *diskState, id string) {
 	}
 	pending.Unknown = admission.Done || unknownTokens || unknownCost
 	if admission.Done && !admission.Settled {
-		if !admission.ConnectorEstimate && admission.Dispatched && admission.AttemptTokens == 0 && d.Keys[admission.KeyID].BudgetMode == "actual" && (admission.EstimateTokens > 0 || pending.UnboundedTokens || pending.UnboundedCost) {
+		if !admission.ConnectorEstimate && admission.Dispatched && d.Keys[admission.KeyID].BudgetMode == "actual" && (admission.AttemptTokens > 0 || admission.EstimateTokens > 0 || pending.UnboundedTokens || pending.UnboundedCost) {
 			admission.recoverEstimate(d, id)
 			d.KeyBudgetAdmissions[id] = admission
 		}
@@ -492,7 +505,13 @@ func reconcileBudgetReservation(d *diskState, id string) {
 }
 
 func finishKeyBudget(d *diskState, id string) {
+	if d.KeyBudgetSettlements[id].Estimated {
+		return
+	}
 	if admission, ok := d.KeyBudgetAdmissions[id]; ok {
+		if !admission.Done {
+			admission.FinishedUnix = now().Unix()
+		}
 		admission.Done = true
 		d.KeyBudgetAdmissions[id] = admission
 		if _, reserved := d.KeyBudgetReservations[id]; !reserved && admission.Dispatched && !admission.Settled {
@@ -573,11 +592,12 @@ func keyBudgetSnapshot(d diskState, keyID string, at time.Time) map[string]any {
 		}
 	}
 	weekUsed, weekReserved, weekUnknown := weeklyBudgetUsage(d, keyID, at)
+	dayEstimated, weekEstimated, monthEstimated := d.estimatedBudgetUsage(keyID, at)
 	return map[string]any{
-		"week":             map[string]KeyBudgetUsage{"used": weekUsed, "reserved": weekReserved, "unknown": weekUnknown},
+		"week":             map[string]KeyBudgetUsage{"used": weekUsed, "reserved": weekReserved, "unknown": weekUnknown, "estimated": weekEstimated},
 		"weekResetsAt":     budgetWeekStart(at).AddDate(0, 0, 7),
-		"day":              map[string]KeyBudgetUsage{"used": dayUsed, "reserved": dayReserved, "unknown": dayUnknown},
-		"month":            map[string]KeyBudgetUsage{"used": monthUsed, "reserved": monthReserved, "unknown": monthUnknown},
+		"day":              map[string]KeyBudgetUsage{"used": dayUsed, "reserved": dayReserved, "unknown": dayUnknown, "estimated": dayEstimated},
+		"month":            map[string]KeyBudgetUsage{"used": monthUsed, "reserved": monthReserved, "unknown": monthUnknown, "estimated": monthEstimated},
 		"dayResetsAt":      at.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour),
 		"monthResetsAt":    time.Date(at.UTC().Year(), at.UTC().Month()+1, 1, 0, 0, 0, 0, time.UTC),
 		"coverage":         d.KeyBudgetCoverage[keyID],

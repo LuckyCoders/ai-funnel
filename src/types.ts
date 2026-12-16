@@ -85,6 +85,7 @@ export interface Grant {
   routing?: Routing;
 }
 export interface PublicKey {
+  quotas?: { id: string; usedPercent: number | null }[];
   id: string;
   baseUrl?: string;
   name: string;
@@ -172,6 +173,7 @@ export interface DailyUsage extends UsageTotals {
   provider: string;
 }
 export interface KeyBudgetPeriod {
+  estimated?: { tokens: number; costMicros: number };
   used: { tokens: number; costMicros: number };
   reserved: { tokens: number; costMicros: number };
   unknown: { tokens: number; costMicros: number };

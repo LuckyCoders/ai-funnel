@@ -4,7 +4,39 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 )
+
+func (a *KeyBudgetAdmission) nearbyRoute(d *diskState, id string) *RequestLog {
+	var source *RequestLog
+	before, after := false, false
+	for index := range d.Requests {
+		request := &d.Requests[index]
+		if request.KeyID != a.KeyID {
+			continue
+		}
+		if request.ID == id || request.ParentID == id {
+			return nil
+		}
+		delta := request.At.Sub(a.At)
+		if delta.Abs() > 5*time.Minute {
+			continue
+		}
+		if request.ConnectionID == "" || request.Provider == "" || request.Model == "" {
+			return nil
+		}
+		if source != nil && (source.ConnectionID != request.ConnectionID || source.Provider != request.Provider || source.Model != request.Model) {
+			return nil
+		}
+		source = request
+		before = before || delta < 0
+		after = after || delta > 0
+	}
+	if !before || !after {
+		return nil
+	}
+	return source
+}
 
 func (a *KeyBudgetAdmission) recoverEstimate(d *diskState, id string) {
 	var source *RequestLog
@@ -20,7 +52,7 @@ func (a *KeyBudgetAdmission) recoverEstimate(d *diskState, id string) {
 			source = request
 			break
 		}
-		if !native || request.Transport != "WS" || request.Provider == "custom" || request.At.After(a.At) || !confirmedUsage(*request) {
+		if a.AttemptTokens > 0 || !native || request.Transport != "WS" || request.Provider == "custom" || request.At.After(a.At) || !confirmedUsage(*request) {
 			continue
 		}
 		matches := strings.HasPrefix(request.ParentID, "actualws-"+socket+"-")
@@ -28,7 +60,27 @@ func (a *KeyBudgetAdmission) recoverEstimate(d *diskState, id string) {
 			source, sameSocket = request, matches
 		}
 	}
+	if source == nil && a.AttemptTokens > 0 && !a.At.IsZero() {
+		source = a.nearbyRoute(d, id)
+	}
 	if source == nil {
+		return
+	}
+	if a.AttemptTokens > 0 {
+		if source.ConnectionID == "" {
+			return
+		}
+		candidate := KeyBudgetAdmission{KeyID: a.KeyID}
+		candidate.estimateTurn(d, source.ConnectionID, source.Provider, source.Model, nil)
+		if candidate.EstimateTokens <= 0 || candidate.EstimateMicros <= 0 {
+			return
+		}
+		a.EstimateTokens = min(candidate.EstimateTokens, a.AttemptTokens)
+		a.EstimateMicros = candidate.EstimateMicros
+		if a.AttemptCostMicros > 0 {
+			a.EstimateMicros = min(a.EstimateMicros, a.AttemptCostMicros)
+		}
+		a.ConnectorEstimate = true
 		return
 	}
 	a.estimateTurn(d, source.ConnectionID, source.Provider, source.Model, nil)

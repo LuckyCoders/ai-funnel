@@ -136,6 +136,7 @@ type KeyBudgetRecord struct {
 }
 
 type KeyBudgetAdmission struct {
+	FinishedUnix      int64     `json:"finishedUnix,omitempty"`
 	ConnectorEstimate bool      `json:"connectorEstimate,omitempty"`
 	EstimateTokens    int64     `json:"wsEstimateTokens,omitempty"`
 	EstimateMicros    int64     `json:"wsEstimateMicros,omitempty"`
@@ -150,6 +151,7 @@ type KeyBudgetAdmission struct {
 }
 
 type KeyBudgetSettlement struct {
+	Estimated   bool                 `json:"estimated,omitempty"`
 	ID          string               `json:"id"`
 	RequestID   string               `json:"requestId"`
 	KeyID       string               `json:"keyId"`

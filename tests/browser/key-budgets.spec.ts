@@ -7,6 +7,10 @@ test("key budgets preserve zero, remove limits and show unresolved reservations"
   const clientKey = {
     id: "client",
     name: "Budgeted client",
+    quotas: [
+      { id: "daily_token_limit", usedPercent: 30 },
+      { id: "daily_cost_limit", usedPercent: null },
+    ],
     prefix: "fixture",
     enabled: true,
     expiresAt: null,
@@ -47,6 +51,7 @@ test("key budgets preserve zero, remove limits and show unresolved reservations"
   };
   const period = {
     used: { tokens: 100, costMicros: 1000 },
+    estimated: { tokens: 42, costMicros: 200 },
     reserved: { tokens: 200, costMicros: 2000 },
     unknown: { tokens: 50, costMicros: 500 },
   };
@@ -139,6 +144,14 @@ test("key budgets preserve zero, remove limits and show unresolved reservations"
   await expect(cache).toContainText("30.0% cached");
   await expect(cache).toContainText("2 of 4 requests with cache reads");
   await expect(cache).toContainText("estimated read savings");
+  await expect(
+    page.getByText("Quota \u00b7 Unknown", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    budgets.getByText("Includes 42 estimated").first(),
+  ).toBeVisible();
+  await expect(budgets.getByText("30%", { exact: true })).toBeVisible();
+  await expect(budgets.getByText("15%", { exact: true })).toHaveCount(2);
   await expect(budgets).toContainText("300 / 1,000");
   await expect(budgets).toContainText("Includes 200 reserved");
   await expect(budgets).toContainText("50 unresolved after interruption");

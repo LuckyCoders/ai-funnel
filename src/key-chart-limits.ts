@@ -3,7 +3,27 @@ import { usageForDisplay } from "./usage-data.ts";
 
 export type KeyChartUsage = Partial<
   Record<"day" | "week" | "month", KeyBudgetPeriod>
->;
+> & { unresolvedLimits?: string[] };
+
+export function quotaPercent(amount: number, limit: number) {
+  return limit === 0 ? 100 : Math.min(100, (amount / limit) * 100);
+}
+
+export function quotaLabel(percent: number | null) {
+  if (percent === null) return "Unknown";
+  if (percent > 0 && percent < 0.1) return "<0.1%";
+  if (percent > 99.9 && percent < 100) return ">99.9%";
+  return `${Number(percent.toFixed(1))}%`;
+}
+
+export function closestQuota(quotas: PublicKey["quotas"]) {
+  if (!quotas?.length) return undefined;
+  return quotas.reduce((closest, quota) =>
+    (quota.usedPercent ?? Infinity) > (closest.usedPercent ?? Infinity)
+      ? quota
+      : closest,
+  );
+}
 
 export function keyChartUsage(period: string, usage?: KeyChartUsage) {
   return usage?.[

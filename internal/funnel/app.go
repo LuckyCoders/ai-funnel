@@ -566,11 +566,19 @@ func (a *App) state(c *gin.Context) {
 	}) {
 		conns = append(conns, a.publicConnection(v))
 	}
-	keys := []Key{}
+	type dashboardKey struct {
+		Key
+		Quotas []keyQuota `json:"quotas,omitempty"`
+	}
+	keys := []dashboardKey{}
+	at := now().UTC()
 	for _, k := range d.Keys {
-		k = k.public()
-		k.RequestsToday = d.Usage[usageID(k.ID)]
-		keys = append(keys, k)
+		entry := dashboardKey{Key: k.public()}
+		entry.RequestsToday = d.Usage[usageID(k.ID)]
+		if k.hasBudget() || k.DailyLimit != nil {
+			entry.Quotas = keyQuotas(d, k, at)
+		}
+		keys = append(keys, entry)
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i].CreatedAt.Before(keys[j].CreatedAt) })
 	logs := d.Requests

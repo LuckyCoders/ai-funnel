@@ -20,6 +20,7 @@ import type {
 import { providerNames } from "./types";
 import { api, relative } from "./api";
 import { KeyForm } from "./forms";
+import { closestQuota, quotaLabel, quotaPercent } from "./key-chart-limits";
 import {
   BudgetReconciliation,
   type PendingBudget,
@@ -45,6 +46,38 @@ import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+
+function KeyQuotaBadge({
+  clientKey,
+  compact = false,
+}: {
+  clientKey: PublicKey;
+  compact?: boolean;
+}) {
+  const quota = closestQuota(clientKey.quotas);
+  if (!quota) return null;
+  const percent = quota.usedPercent;
+  const label = quotaLabel(percent);
+  const description = `${quota.id.replaceAll("_", " ")}: ${label} including reservations`;
+  return (
+    <span
+      title={description}
+      aria-label={description}
+      className={cn(
+        "shrink-0 rounded-md px-1.5 py-0.5 text-xs font-medium tabular-nums",
+        percent === null || percent >= 100
+          ? "bg-destructive/10 text-destructive"
+          : percent >= 80
+            ? "bg-warning/15 text-warning"
+            : percent >= 50
+              ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+              : "bg-success/15 text-success",
+      )}
+    >
+      {compact ? label : `Quota · ${label}`}
+    </span>
+  );
+}
 
 const date = (value: string) =>
   new Date(value).toLocaleDateString(undefined, {
@@ -140,38 +173,44 @@ export function KeyManager({
                   aria-label={`Select ${key.name}`}
                   aria-current={active ? "true" : undefined}
                   onClick={() => setSelectedId(key.id)}
-                  className="flex min-w-0 flex-1 flex-col gap-2 px-5 py-4 text-left outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  className="flex min-w-0 flex-1 items-center gap-2 pl-5 py-4 text-left outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
-                  <span className="w-full truncate text-sm font-medium">
-                    <PrivateText>{key.name}</PrivateText>
+                  <span className="flex min-w-0 flex-1 flex-col gap-2">
+                    <span className="truncate text-sm font-medium">
+                      <PrivateText>{key.name}</PrivateText>
+                    </span>
+                    <span className="flex w-full flex-wrap items-center gap-1.5">
+                      {key.grants.map((grant) => {
+                        const connection = connections.find(
+                          (c) => c.id === grant.connectionId,
+                        );
+                        if (!connection) return null;
+                        const all = grant.accountIds === null;
+                        const count = connection.accounts.filter((account) =>
+                          grant.accountIds?.includes(account.id),
+                        ).length;
+                        const label = `${providerNames[connection.provider]}: ${all ? "All accounts" : `${count} of ${connection.accounts.length} accounts`}`;
+                        return (
+                          <Badge
+                            key={connection.id}
+                            variant="outline"
+                            className="h-6 gap-1.5 px-2 [&>[aria-hidden]]:size-3.5"
+                            aria-label={label}
+                            title={label}
+                          >
+                            <ProviderIcon
+                              provider={connection.provider}
+                              small
+                            />
+                            <span className="tabular-nums">
+                              {all ? "*" : count}
+                            </span>
+                          </Badge>
+                        );
+                      })}
+                    </span>
                   </span>
-                  <span className="flex w-full flex-wrap items-center gap-1.5">
-                    {key.grants.map((grant) => {
-                      const connection = connections.find(
-                        (c) => c.id === grant.connectionId,
-                      );
-                      if (!connection) return null;
-                      const all = grant.accountIds === null;
-                      const count = connection.accounts.filter((account) =>
-                        grant.accountIds?.includes(account.id),
-                      ).length;
-                      const label = `${providerNames[connection.provider]}: ${all ? "All accounts" : `${count} of ${connection.accounts.length} accounts`}`;
-                      return (
-                        <Badge
-                          key={connection.id}
-                          variant="outline"
-                          className="h-6 gap-1.5 px-2 [&>[aria-hidden]]:size-3.5"
-                          aria-label={label}
-                          title={label}
-                        >
-                          <ProviderIcon provider={connection.provider} small />
-                          <span className="tabular-nums">
-                            {all ? "*" : count}
-                          </span>
-                        </Badge>
-                      );
-                    })}
-                  </span>
+                  <KeyQuotaBadge clientKey={key} compact />
                 </button>
                 {!key.archivedAt && (
                   <Switch
@@ -218,6 +257,7 @@ export function KeyManager({
                   >
                     {status(selected)}
                   </Badge>
+                  <KeyQuotaBadge clientKey={selected} />
                 </div>
                 <code className="text-xs text-muted-foreground">
                   {selected.prefix}••••••••
@@ -251,7 +291,10 @@ export function KeyManager({
                 {selected.dailyLimit && (
                   <span className="text-sm text-muted-foreground">
                     {" "}
-                    / {selected.dailyLimit.toLocaleString()}
+                    / {selected.dailyLimit.toLocaleString()} ·{" "}
+                    {quotaLabel(
+                      quotaPercent(selected.requestsToday, selected.dailyLimit),
+                    )}
                   </span>
                 )}
               </dd>
@@ -465,22 +508,49 @@ function KeyUsage({
     used: number,
     reserved: number,
     unknown: number,
+    estimated: number,
     limit: number | null | undefined,
     unit: "tokens" | "USD",
     blocked = false,
   ) => {
     const amount = used + reserved;
+    const percent =
+      limit == null || blocked ? null : quotaPercent(amount, limit);
     const format = (value: number) =>
       unit === "tokens" ? value.toLocaleString() : money(value / 1_000_000);
     return (
       <div className="flex min-w-0 flex-col gap-1 text-sm" key={label}>
-        <span className="min-w-0 wrap-anywhere text-muted-foreground">
-          {label}
-        </span>
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="min-w-0 wrap-anywhere text-muted-foreground">
+            {label}
+          </span>
+          <span className="shrink-0 font-medium tabular-nums">
+            {quotaLabel(percent)}
+          </span>
+        </div>
+        {percent != null && (
+          <Progress
+            aria-label={label}
+            value={percent}
+            tone={percent >= 100 ? "destructive" : "default"}
+            className={cn(
+              "my-1 [&_[data-slot=progress-track]]:h-1.5",
+              percent < 100 &&
+                (unit === "tokens"
+                  ? "[&_[data-slot=progress-indicator]]:bg-sky-400"
+                  : "[&_[data-slot=progress-indicator]]:bg-[var(--chart-2)]"),
+            )}
+          />
+        )}
         <span className="min-w-0 wrap-anywhere tabular-nums">
           {format(amount)}
           {limit != null ? ` / ${format(limit)}` : ""}
         </span>
+        {estimated > 0 && (
+          <span className="text-xs text-muted-foreground">
+            Includes {format(estimated)} estimated
+          </span>
+        )}
         {reserved > 0 && (
           <span className="text-xs text-muted-foreground">
             Includes {format(reserved)} reserved
@@ -637,6 +707,7 @@ function KeyUsage({
                       period.used.tokens,
                       period.reserved.tokens,
                       period.unknown.tokens,
+                      period.estimated?.tokens ?? 0,
                       tokenLimit,
                       "tokens",
                       budget.unresolvedLimits?.includes(
@@ -653,6 +724,7 @@ function KeyUsage({
                       period.used.costMicros,
                       period.reserved.costMicros,
                       period.unknown.costMicros,
+                      period.estimated?.costMicros ?? 0,
                       costLimit * 1_000_000,
                       "USD",
                       budget.unresolvedLimits?.includes(

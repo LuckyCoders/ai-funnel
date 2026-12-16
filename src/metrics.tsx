@@ -5,6 +5,8 @@ import {
   keyChartWindow,
   keyChartHistory,
   keyChartUsage,
+  quotaLabel,
+  quotaPercent,
   usageChartSeries,
   type KeyChartBudget,
   type KeyChartUsage,
@@ -494,6 +496,9 @@ export function UsageMetrics({
           kind === "tokens" ? value.tokens : value.costMicros / 1e6;
         const used = budget ? budgetValue(budget.used) : 0;
         const reserved = budget ? budgetValue(budget.reserved) : 0;
+        const budgetEstimate = budget?.estimated
+          ? budgetValue(budget.estimated)
+          : 0;
         const unknown = budget ? budgetValue(budget.unknown) : 0;
         const committed = used + reserved;
         const formatAmount = kind === "tokens" ? compact : money;
@@ -645,8 +650,11 @@ export function UsageMetrics({
                   )}
                   {budget && (
                     <p className="mb-2 text-xs">
-                      Budget: recorded {formatAmount(used)} + reserved{" "}
-                      {formatAmount(reserved)}.
+                      Budget: recorded{" "}
+                      {formatAmount(Math.max(0, used - budgetEstimate))}
+                      {budgetEstimate > 0 &&
+                        ` + estimated ${formatAmount(budgetEstimate)}`}{" "}
+                      + reserved {formatAmount(reserved)}.
                       {unknown > 0 &&
                         ` Includes ${formatAmount(unknown)} with unknown final usage; not confirmed spend.`}
                       {(reserved > 0 || missingBudgetHistory) &&
@@ -723,7 +731,18 @@ export function UsageMetrics({
                   {showLimit && (
                     <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
                       <span className="w-4 border-t-2 border-dashed border-[var(--chart-limit)]" />
-                      {limitLabel}
+                      <span>{limitLabel}</span>
+                      {budget && limit != null && (
+                        <span className="tabular-nums">
+                          {quotaLabel(
+                            budgetUsage?.unresolvedLimits?.includes(
+                              `${budgetWindow?.label.toLowerCase()}_${kind === "tokens" ? "token" : "cost"}_limit`,
+                            )
+                              ? null
+                              : quotaPercent(committed, limit),
+                          )}
+                        </span>
+                      )}
                     </span>
                   )}
                 </div>
