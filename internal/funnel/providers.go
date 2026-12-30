@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -235,6 +236,7 @@ func (a *App) refresh(ctx context.Context, conn Connection) {
 
 func (a *App) refreshAccount(ctx context.Context, conn Connection, auth *core.Auth) {
 	previous := a.store.read().Snapshots[auth.ID]
+	canRecover := false
 	started := now()
 	snap := Snapshot{At: started, Started: started, Quotas: []Quota{}, Plan: previous.Plan, PlanTier: previous.PlanTier}
 	target := "https://chatgpt.com/backend-api/wham/usage"
@@ -258,6 +260,8 @@ func (a *App) refreshAccount(ctx context.Context, conn Connection, auth *core.Au
 		response.Body.Close()
 		if e == nil {
 			if conn.Provider == "codex" {
+				limit := object(data["rate_limit"])
+				canRecover = limit != nil && limit["allowed"] != false && limit["limit_reached"] != true
 				if plan := str(data["plan_type"]); plan != "" {
 					snap.Plan = plan
 				}
@@ -311,17 +315,58 @@ func (a *App) refreshAccount(ctx context.Context, conn Connection, auth *core.Au
 	}
 	// Refreshes can overlap. One that started earlier must not overwrite a
 	// newer snapshot, such as the one taken right after a hub redemption.
-	_ = a.store.change(func(d *diskState) error {
-		if d.Snapshots[auth.ID].Started.After(snap.Started) {
+	recovered := false
+	err := a.store.change(func(d *diskState) error {
+		old := d.Snapshots[auth.ID]
+		if old.Started.After(snap.Started) {
 			return nil
 		}
 		d.Snapshots[auth.ID] = snap
 		if snap.Error == "" {
+			recovered = canRecover && codexQuotaRecovered(old.Quotas, snap.Quotas)
 			d.recordQuota(auth.ID, snap.Quotas, snap.At)
 		}
 		return nil
 	})
+	// ResetQuota persists through the same store. Run it outside the write
+	// lock and leave any newer failure that arrived during the refresh alone.
+	if err != nil || !recovered {
+		return
+	}
+	current, ok := a.core.GetByID(auth.ID)
+	if !ok || current.Disabled || !current.Quota.Exceeded || current.UpdatedAt.After(started) {
+		return
+	}
+	if _, _, err := a.core.ResetQuota(ctx, auth.ID); err != nil {
+		slog.Warn("Failed to clear Codex quota cooldown", "error", err)
+	}
 }
+
+// Only an observed recovery of account-wide windows can release a cooldown.
+// A model or code review allowance can renew independently.
+func codexQuotaRecovered(previous, current []Quota) bool {
+	available := make(map[string]bool)
+	for _, q := range current {
+		if scope, _, ok := quotaWindow(q.Label); !ok || scope != "" {
+			continue
+		}
+		if q.Remaining == nil || *q.Remaining <= 0 {
+			return false
+		}
+		available[q.Label] = true
+	}
+	recovered := false
+	for _, q := range previous {
+		if scope, _, ok := quotaWindow(q.Label); ok && scope == "" && q.Remaining != nil && *q.Remaining == 0 {
+			if !available[q.Label] {
+				return false
+			}
+			recovered = true
+		}
+	}
+	return recovered
+}
+
 func allowedPath(p, path, method string) bool {
 	if p == "custom" {
 		return (method == "GET" && path == "/v1/models") || (method == "POST" && (path == "/v1/responses" || path == "/v1/chat/completions"))
